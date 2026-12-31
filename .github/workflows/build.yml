@@ -2,117 +2,181 @@ name: build-hermes-blood-android
 on: workflow_dispatch
 permissions:
   contents: write
+env:
+  UPSTREAM_REF: 65419c673b01d4d81e8b763679fa9e329069bd36
+  BLOOD_CPU: generic
+  BLOOD_JOBS: "4"
 jobs:
-  build:
+  android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 100
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: duozokker/hermes-agent-blood
+          ref: ${{ env.UPSTREAM_REF }}
           path: src
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood
+          key: blood-0.0.28-android-${{ env.UPSTREAM_REF }}
+          restore-keys: |
+            blood-0.0.28-android-
+            blood-0.0.28-
       - name: Get Blood 0.0.28
+        run: sh .github/scripts/get-blood.sh
+      - name: Build Android arm64 generic
         run: |
-          set -e
-          curl -sL -o blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz
-          curl -sL -o SHA256SUMS.txt https://github.com/anomalyco/blood/releases/download/v0.0.28/SHA256SUMS.txt
-          grep blood-0.0.28-linux-x86_64.tar.gz SHA256SUMS.txt | sed 's| .*|  blood.tar.gz|' | sha256sum -c -
-          mkdir bloodc && tar -xzf blood.tar.gz -C bloodc
-          find bloodc -maxdepth 3 -type f -name blood | head
-          BLOOD=$(find $PWD/bloodc -type f -name blood | head -1)
-          echo "BLOOD=$BLOOD" >> $GITHUB_ENV
-          $BLOOD --version
-          $BLOOD build --help | head -60
-          ls /usr/local/lib/android/sdk/ndk 2>/dev/null || true
-          echo "NDK=$ANDROID_NDK_HOME"
-      - name: Build android arm64 API33 generic
-        id: android
-        continue-on-error: true
-        run: |
-          cd src
+          set -o pipefail
           export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -1)}
           echo "NDK=$ANDROID_NDK_HOME"
-          /usr/bin/time -v env BLOOD_CPU=generic $BLOOD build --release --target aarch64-unknown-linux-android33 hermes.main -o ../hermes-blood-android-arm64 2>&1 | tail -40
-          ls -lh ../hermes-blood-android-arm64
-          file ../hermes-blood-android-arm64
-      - name: Fallback musl static arm64
-        if: steps.android.outcome != 'success'
-        run: |
-          set -e
-          curl -sL -o musl.tgz https://musl.cc/aarch64-linux-musl-cross.tgz
-          tar -xzf musl.tgz
-          export BLOOD_MUSL_SYSROOT=$PWD/aarch64-linux-musl-cross/aarch64-linux-musl
-          ls $BLOOD_MUSL_SYSROOT
           cd src
-          /usr/bin/time -v env BLOOD_CPU=generic $BLOOD build --release --target aarch64-unknown-linux-musl hermes.main -o ../hermes-blood-android-arm64 2>&1 | tail -40
-          ls -lh ../hermes-blood-android-arm64
-          file ../hermes-blood-android-arm64
-          echo "musl" > ../target.txt
-      - name: Mark android target
-        if: steps.android.outcome == 'success'
-        run: echo "android33" > target.txt
-      - name: Mock provider test x86 build
-        continue-on-error: true
-        timeout-minutes: 12
-        run: |
-          cd src
-          env BLOOD_CPU=generic $BLOOD build --dev hermes.main -o ../hermes-x86 2>&1 | tail -20
+          start=$(date +%s)
+          /usr/bin/time -v "$BLOOD" build --release --opt 2 --lto off --target android-arm64 hermes.main -o ../hermes-blood-android-arm64 > ../build-android.log 2>&1 || { tail -100 ../build-android.log; exit 1; }
+          end=$(date +%s)
+          echo "build_seconds=$((end-start))" | tee ../android-metrics.txt
+          tail -30 ../build-android.log
           cd ..
+          ls -lh hermes-blood-android-arm64
+          file hermes-blood-android-arm64
+          STRIP="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          cp hermes-blood-android-arm64 hermes-unstripped
+          "$STRIP" hermes-blood-android-arm64 || true
+          {
+            echo "upstream_ref=$UPSTREAM_REF"
+            echo "target=aarch64-unknown-linux-android28"
+            echo "cpu=generic"
+            echo "unstripped_bytes=$(stat -c%s hermes-unstripped)"
+            echo "stripped_bytes=$(stat -c%s hermes-blood-android-arm64)"
+            grep -E 'Maximum resident set size|Elapsed \(wall clock\)' build-android.log || true
+          } >> android-metrics.txt
+          "$READELF" -l hermes-blood-android-arm64 | grep -E 'INTERP|Requesting' || true
+          "$READELF" -d hermes-blood-android-arm64 | grep NEEDED || true
+          cat android-metrics.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-binary
+          path: |
+            hermes-blood-android-arm64
+            android-metrics.txt
+            build-android.log
+          retention-days: 7
+  mock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: duozokker/hermes-agent-blood
+          ref: ${{ env.UPSTREAM_REF }}
+          path: src
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood
+          key: blood-0.0.28-x86dev-${{ env.UPSTREAM_REF }}
+          restore-keys: |
+            blood-0.0.28-x86dev-
+            blood-0.0.28-
+      - name: Get Blood 0.0.28
+        run: sh .github/scripts/get-blood.sh
+      - name: Build x86 dev and mock provider turn
+        run: |
+          set -o pipefail
+          cd src
+          start=$(date +%s)
+          /usr/bin/time -v "$BLOOD" build --dev --opt 0 --lto off hermes.main -o ../hermes-x86 > ../build-x86.log 2>&1 || { tail -100 ../build-x86.log; exit 1; }
+          end=$(date +%s)
+          cd ..
+          echo "x86_dev_build_seconds=$((end-start))" | tee mock-metrics.txt
           ls -lh hermes-x86
           mkdir -p /tmp/tryhome
           cat > /tmp/tryhome/config.yaml <<'YAML'
+          _config_version: 67
+          security:
+            allow_private_urls: true
           model:
-            default: mock-model
             provider: custom
+            default: mock-model
             base_url: http://127.0.0.1:8799/v1
-            api_key: test-key
+            api_key: mock-local
+          auxiliary:
+            title_generation:
+              enabled: false
           YAML
-          cat > /tmp/mock.py <<'PY'
-          import json
-          from http.server import BaseHTTPRequestHandler, HTTPServer
-          class H(BaseHTTPRequestHandler):
-              def log_message(self,*a): print(self.command,self.path,flush=True)
-              def do_GET(self):
-                  b=json.dumps({"data":[{"id":"mock-model","object":"model"}]}).encode()
-                  self.send_response(200); self.send_header("Content-Type","application/json"); self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b)
-              def do_POST(self):
-                  n=int(self.headers.get("Content-Length",0)); body=self.rfile.read(n); print(body[:500],flush=True)
-                  if b'"stream":true' in body or b'"stream": true' in body:
-                      chunks=[{"id":"x","object":"chat.completion.chunk","created":1,"model":"mock-model","choices":[{"index":0,"delta":{"role":"assistant","content":"MOCK-OK"},"finish_reason":None}]},{"id":"x","object":"chat.completion.chunk","created":1,"model":"mock-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}]
-                      data="".join("data: "+json.dumps(c)+"\n\n" for c in chunks)+"data: [DONE]\n\n"
-                      b=data.encode(); self.send_response(200); self.send_header("Content-Type","text/event-stream"); self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b)
-                  else:
-                      b=json.dumps({"id":"x","object":"chat.completion","created":1,"model":"mock-model","choices":[{"index":0,"message":{"role":"assistant","content":"MOCK-OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}).encode()
-                      self.send_response(200); self.send_header("Content-Type","application/json"); self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b)
-          HTTPServer(("127.0.0.1",8799),H).serve_forever()
-          PY
-          python3 /tmp/mock.py > /tmp/mock.log 2>&1 &
+          python3 .github/scripts/mock.py > mock-server.log 2>&1 &
+          echo $! > mock.pid
           sleep 1
-          HERMES_HOME=/tmp/tryhome timeout 60 ./hermes-x86 -z "say hi" > mock-result.txt 2>&1 || true
-          cat mock-result.txt; echo ---MOCKLOG---; cat /tmp/mock.log
-          grep -q MOCK-OK mock-result.txt && echo MOCK-PASS || echo MOCK-FAIL
+          HERMES_HOME=/tmp/tryhome /usr/bin/time -v timeout 120 ./hermes-x86 -z "say hi" > mock-result.txt 2> mock-time.txt || true
+          kill "$(cat mock.pid)" || true
+          echo ---RESULT---; cat mock-result.txt
+          echo ---TIME---; cat mock-time.txt
+          echo ---SERVER---; cat mock-server.log
+          {
+            echo "x86_dev_bytes=$(stat -c%s hermes-x86)"
+            grep -E 'Maximum resident set size|Elapsed \(wall clock\)' mock-time.txt || true
+          } >> mock-metrics.txt
+          grep -q MOCK-OK mock-result.txt && echo MOCK-PASS | tee -a mock-metrics.txt || { echo MOCK-FAIL | tee -a mock-metrics.txt; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mock-result
+          path: |
+            mock-result.txt
+            mock-metrics.txt
+            mock-server.log
+            mock-time.txt
+            build-x86.log
+          retention-days: 7
+  release:
+    needs: [android, mock]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-binary
+          path: android
+      - uses: actions/download-artifact@v4
+        with:
+          name: mock-result
+          path: mock
       - name: Package and release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -e
-          ls -lh hermes-blood-android-arm64; cat target.txt
-          mkdir -p pkg/hermes-blood-exp
-          cp hermes-blood-android-arm64 pkg/hermes-blood-exp/hermes
+          set -eu
+          cat android/android-metrics.txt
+          cat mock/mock-metrics.txt
+          grep -q MOCK-PASS mock/mock-metrics.txt
+          mkdir -p pkg/hermes-blood-exp/home
+          cp android/hermes-blood-android-arm64 pkg/hermes-blood-exp/hermes
           chmod +x pkg/hermes-blood-exp/hermes
-          cp target.txt pkg/hermes-blood-exp/target.txt
-          cp mock-result.txt pkg/hermes-blood-exp/mock-result.txt 2>/dev/null || echo no-mock > pkg/hermes-blood-exp/mock-result.txt
+          cp android/android-metrics.txt pkg/hermes-blood-exp/android-metrics.txt
+          cp mock/mock-metrics.txt pkg/hermes-blood-exp/mock-metrics.txt
+          cp mock/mock-result.txt pkg/hermes-blood-exp/mock-result.txt
+          cat > pkg/hermes-blood-exp/run <<'EOS'
+          #!/bin/sh
+          DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+          mkdir -p "$DIR/home"
+          HERMES_HOME="$DIR/home" exec "$DIR/hermes" "$@"
+          EOS
           cat > pkg/hermes-blood-exp/install.sh <<'EOS'
           #!/bin/sh
-          set -e
-          mkdir -p "$HOME/hermes-blood-exp/home"
-          cp "$(dirname "$0")/hermes" "$HOME/hermes-blood-exp/hermes"
-          chmod +x "$HOME/hermes-blood-exp/hermes"
+          set -eu
+          SRC=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+          DST="$HOME/hermes-blood-exp"
+          mkdir -p "$DST/home"
+          cp "$SRC/hermes" "$DST/hermes"
+          cp "$SRC/run" "$DST/run"
+          chmod +x "$DST/hermes" "$DST/run"
           echo "HERMES-BLOOD-EXP-READY"
-          HERMES_HOME="$HOME/hermes-blood-exp/home" "$HOME/hermes-blood-exp/hermes" --help | head -20
+          "$DST/run" --help | head -30
           EOS
-          chmod +x pkg/hermes-blood-exp/install.sh
+          chmod +x pkg/hermes-blood-exp/run pkg/hermes-blood-exp/install.sh
           tar -czf hermes-blood-android-arm64.tar.gz -C pkg hermes-blood-exp
           ls -lh hermes-blood-android-arm64.tar.gz
-          sha256sum hermes-blood-android-arm64.tar.gz hermes-blood-android-arm64
-          gh release create v0.1.0-exp1 hermes-blood-android-arm64.tar.gz --repo $GITHUB_REPOSITORY --title "Hermes Blood Android experimental" --notes "Isolated experimental build. Target: $(cat target.txt). Mock result in package." || gh release upload v0.1.0-exp1 hermes-blood-android-arm64.tar.gz --repo $GITHUB_REPOSITORY --clobber
+          sha256sum hermes-blood-android-arm64.tar.gz android/hermes-blood-android-arm64 | tee SHA256SUMS.txt
+          gh release create v0.1.0-exp1 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental" --notes "Isolated experimental Android arm64 generic build. Mock provider turn passed on x86 dev build of same source. Android binary itself unproven on phone until installed." || gh release upload v0.1.0-exp1 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
