@@ -5,11 +5,11 @@ permissions:
 env:
   UPSTREAM_REF: 65419c673b01d4d81e8b763679fa9e329069bd36
   BLOOD_CPU: generic
-  BLOOD_JOBS: "4"
+  BLOOD_JOBS: "2"
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -20,10 +20,11 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/blood
-          key: blood-0.0.28-android-${{ env.UPSTREAM_REF }}
+          key: blood-0.0.28-android-${{ env.UPSTREAM_REF }}-${{ github.run_id }}
           restore-keys: |
             blood-0.0.28-android-
             blood-0.0.28-
+          save-always: true
       - name: Get Blood 0.0.28
         run: sh .github/scripts/get-blood.sh
       - name: Build Android arm64 generic
@@ -33,7 +34,7 @@ jobs:
           echo "NDK=$ANDROID_NDK_HOME"
           cd src
           start=$(date +%s)
-          /usr/bin/time -v "$BLOOD" build --release --opt 2 --lto off --target android-arm64 hermes.main -o ../hermes-blood-android-arm64 > ../build-android.log 2>&1 || { tail -100 ../build-android.log; exit 1; }
+          timeout 3000 /usr/bin/time -v "$BLOOD" build --release --opt 2 --lto off --target android-arm64 hermes.main -o ../hermes-blood-android-arm64 > ../build-android.log 2>&1 || { tail -100 ../build-android.log; exit 1; }
           end=$(date +%s)
           echo "build_seconds=$((end-start))" | tee ../android-metrics.txt
           tail -30 ../build-android.log
@@ -65,7 +66,7 @@ jobs:
           retention-days: 7
   mock:
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -76,10 +77,11 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/blood
-          key: blood-0.0.28-x86dev-${{ env.UPSTREAM_REF }}
+          key: blood-0.0.28-x86dev-${{ env.UPSTREAM_REF }}-${{ github.run_id }}
           restore-keys: |
             blood-0.0.28-x86dev-
             blood-0.0.28-
+          save-always: true
       - name: Get Blood 0.0.28
         run: sh .github/scripts/get-blood.sh
       - name: Build x86 dev and mock provider turn
@@ -87,7 +89,7 @@ jobs:
           set -o pipefail
           cd src
           start=$(date +%s)
-          /usr/bin/time -v "$BLOOD" build --dev --opt 0 --lto off hermes.main -o ../hermes-x86 > ../build-x86.log 2>&1 || { tail -100 ../build-x86.log; exit 1; }
+          timeout 2400 /usr/bin/time -v "$BLOOD" build --dev --opt 0 --lto off hermes.main -o ../hermes-x86 > ../build-x86.log 2>&1 || { tail -100 ../build-x86.log; exit 1; }
           end=$(date +%s)
           cd ..
           echo "x86_dev_build_seconds=$((end-start))" | tee mock-metrics.txt
