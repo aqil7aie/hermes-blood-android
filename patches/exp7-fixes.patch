@@ -1,0 +1,724 @@
+diff --git a/app/main.blood b/app/main.blood
+index 5c5fb25..bcc28b8 100644
+--- a/app/main.blood
++++ b/app/main.blood
+@@ -407,7 +407,7 @@ priv fn conversation(move call: hermes.cli.Invocation, args: Vec<str>) -> u8 nee
+                     hermes.net.GuardedLookup(allow), hermes.net.NamesByProxy(via.proxy.is_some()), hermes.net.PolicyFiles(profile.home),
+                     // A network of its own: over the one above, this proxy would be reached through itself.
+                     std.sys.Net.Live, hermes.net.Tunnel(hermes.net.Passage { named: hermes.web.service_hosts(), ..via.clone() }), hermes.net.ThroughLookup, hermes.net.ThroughNet,
+-                    http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: allow }), hermes.socket.Sockets.Live, hermes.browser.Rooms.Live,
++                    http.Client.Reactor(http.ClientReactorConfig { allow_http: allow, allow_private_ips: allow }), hermes.socket.Sockets.Live, hermes.browser.Rooms.Live,
+                     hermes.mcp.Pool(remote), McpPool(false), EditorLender(profile.name.clone(), start.env.clone()), ConnectionServers(start), StoreRecall(path), hermes.core.CommandGuard.AskUnlessReadOnly, hermes.prompt.Guard(turn_policy(start, keys)),
+                     hermes.plugins.Live(start.plugins), Inventory(start, skills, routes), Workers(h),
+                     hermes.safety.Approvals.Live(safety_host(start), redactor, approval_options(start)), HostYolo(h), Logins.Live(h), hermes.agent.Subagents.Live, Ledger(ledger), hermes.core.Courier.None, CronDesk.Local, WindowHost(h), TerminalJobs(terminal), Agent(start, path, folding, terminal), hermes.plugins.TurnHooks(start.plugins), HolderCheck, hermes.store.TurnLeased(path, holder, hermes.store.LeaseTiming {}), TurnsLog(if serves(call) { "tui_gateway.server" } else { "hermes_cli.chat" }), VoiceTurns(voice), Governed(start, overlays),
+diff --git a/packages/cli/oauth.blood b/packages/cli/oauth.blood
+index ea5f2f5..3732b6e 100644
+--- a/packages/cli/oauth.blood
++++ b/packages/cli/oauth.blood
+@@ -11,6 +11,7 @@ fn device_auth(home: str, args: Invocation, id: str) -> Outcome
+     let c = hermes.config.load_config(home, .None, false)
+     let client = args.value("client_id")
+     if client.is_empty() && c.value("auth.$id.client_id") is .Some(.Str(value)) { client = value.clone() }
++    if client.trim().is_empty() && id == "nous" { client = "hermes-cli" }
+     if client.trim().is_empty() {
+         return failure("Register a public OAuth client for device authorization with $id. Pass --client-id or set auth.$id.client_id.")
+     }
+diff --git a/packages/connectors/account_rpc.blood b/packages/connectors/account_rpc.blood
+index a59947d..a559257 100644
+--- a/packages/connectors/account_rpc.blood
++++ b/packages/connectors/account_rpc.blood
+@@ -17,7 +17,10 @@ priv fn portal_call(g: Gateway,group: str,method: http.Method,path: str,body: st
+     let req=http.ClientRequest.new(method,"${g.portal}/api/v1/connectors$path").with_timeout(http.ClientTimeout { total_ms:30000 })
+     if path!="/catalog/public" { req=req.with_bearer(g.portal_token) ?? fail unavailable(group) }
+     if !(body is .Null) { req=req.with_json_body(body.encode()) }
+-    let r=hermes.platforms.kit.call(req) ?? fail unavailable(group)
++    let r=match (try hermes.platforms.kit.call(req)) {
++        .Ok(reply) => reply,
++        .Err(e) => fail refusal(5034,"${group}_unavailable","Connector $group is unavailable: ${e.send_error().message}"),
++    }
+     let v=r.json()
+     if r.is_ok() && v is .Object { .. } { return v.clone() }
+     let code=text(v,"error",text(field(v,"error"),"code"))
+diff --git a/packages/dashboard/manage.blood b/packages/dashboard/manage.blood
+index 094d22b..a2c92b9 100644
+--- a/packages/dashboard/manage.blood
++++ b/packages/dashboard/manage.blood
+@@ -70,6 +70,33 @@ pub fn manage(r: Request, key: str) -> Reply needs { std.sys.Fs, std.sys.Env, st
+             o.list("hooks",move rows)
+         },
+         "GET /api/logs" => return logs(r)?,
++        "GET /api/profiles/projects/tree" => {
++            // The sidebar tree the remote asks for: the projects of this
++            // profile, each as a node. Sessions are not grouped here.
++            let agent = hermes.social.agent_of(home)
++            let rows: Vec<std.json.Value> = []
++            let active: Option<str> = .None
++            if (try hermes.social.open_projects(home)) is .Ok(store) {
++                for p in match (try hermes.social.projects_of(mut store, agent)) { .Ok(list) => list, .Err(_) => [] } {
++                    let node = hermes.core.Obj.new()
++                    node.text("id", p.id)
++                    node.text("label", p.name)
++                    if p.primary.is_empty() { node.null("path") } else { node.text("path", p.primary) }
++                    node.list("folders", if p.primary.is_empty() { [] } else { [.Str(p.primary.clone())] })
++                    node.uint("sessionCount", 0)
++                    node.list("repos", [])
++                    node.list("previewSessions", [])
++                    node.list("sessionIds", [])
++                    rows.push(node.done())
++                }
++                active = match (try hermes.social.active_project(mut store, agent)) { .Ok(id) => id, .Err(_) => .None }
++                bsqlite.Database.close(move store)
++            }
++            o.list("projects", move rows)
++            if active is .Some(id) { o.text("active_id", id) } else { o.null("active_id") }
++            o.list("scoped_session_ids", [])
++            o.list("errors", [])
++        },
+         _ => return pending(),
+     }
+     result(move o)
+diff --git a/packages/dashboard/package.blood b/packages/dashboard/package.blood
+index 52618f4..0d7cafb 100644
+--- a/packages/dashboard/package.blood
++++ b/packages/dashboard/package.blood
+@@ -25,6 +25,7 @@ Package {
+         Dep { name: "regex", source: .Blood }
+         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+         Dep { name: "hermes.platforms.whatsapp", caps: [.Fs, .Env, .Clock, .Random, .Net, .Process, .Scheduler] }
++        Dep { name: "hermes.social", caps: [.Env, .Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+         Dep { name: "hermes.gateway", caps: [.Fs, .Env, .Clock, .Random, .Tty, .Stdio, .Scheduler, .Process, .Net] }
+     ]
+ }
+diff --git a/packages/dashboard/plugin_pages.blood b/packages/dashboard/plugin_pages.blood
+index 29a0fdf..689efce 100644
+--- a/packages/dashboard/plugin_pages.blood
++++ b/packages/dashboard/plugin_pages.blood
+@@ -27,6 +27,27 @@ priv fn plugin_page(r: Request, key: str) -> Reply
+             let hidden = hermes.plugins.strings(hermes.config.value_at(cfg, "dashboard") ?? .Null, "hidden_plugins")
+             let rows: Vec<std.json.Value> = []
+             for p in plugin_pages(r) { if !hidden.contains(p.name) && p.allowed(cfg) { rows.push(p.data.clone()) } }
++            // The board is built in, not a folder page: name it here or
++            // clients report that no active Kanban plugin is exposed.
++            let off = hermes.plugins.strings(hermes.config.value_at(cfg, "plugins") ?? .Null, "disabled")
++            if !hidden.contains("kanban") && !off.contains("kanban") && !rows.any({ row => hermes.core.text_or(row, "name", "") == "kanban" }) {
++                let page = hermes.core.Obj.new()
++                page.text("name", "kanban")
++                page.text("label", "Kanban")
++                page.text("description", "Task board: cards, columns and workers, shared across profiles.")
++                page.text("icon", "Kanban")
++                page.text("version", "1.0.0")
++                let tab = hermes.core.Obj.new()
++                tab.text("path", "/kanban")
++                tab.text("position", "end")
++                page.put("tab", tab.done())
++                page.list("slots", [])
++                page.text("entry", "")
++                page.null("css")
++                page.flag("has_api", true)
++                page.text("source", "bundled")
++                rows.push(page.done())
++            }
+             Reply { body: hermes.core.list(move rows) }
+         },
+         "GET /api/dashboard/plugins/rescan" => {
+diff --git a/packages/dashboard/sessions.blood b/packages/dashboard/sessions.blood
+index 19bf003..f21a6f2 100644
+--- a/packages/dashboard/sessions.blood
++++ b/packages/dashboard/sessions.blood
+@@ -185,13 +185,26 @@ priv fn read_sessions(r: Request, key: str, mut db: bsqlite.Database) -> Reply n
+     if order != "oldest" && order != "latest" { return error(400,"order must be one of: oldest, latest") }
+     if before && order=="oldest" { return error(400,"before_cursor is incompatible with order=oldest") }
+     if before && r.param("offset","0")!="0" { return error(400,"before_cursor is incompatible with offset") }
+-    if before && (chain.len()!=1 || r.flag("include_compacted")) { return pending() }
++    // A cursor over a chain or the compacted rows pages the same merged list.
+     let messages: Vec<std.json.Value> = []
+     for sid in chain {
+         let data = db.query_params("SELECT m.* FROM messages m JOIN sessions s ON s.id=m.session_id WHERE m.session_id=? AND (s.profile_name IS NULL OR s.profile_name=?) AND (m.active=1 OR (m.compacted=1 AND ?)) ORDER BY m.id",[bsqlite.OwnedVal.text(sid),bsqlite.OwnedVal.text(r.profile()),bsqlite.OwnedVal.bool(r.flag("include_compacted"))])?
+         for i in 0..data.len() {
+             let item = columns(data,i,"message").done()
+-            if hermes.core.text_at(item,"role")==.Some("tool") && (r.query.contains("tool_preview_chars") || r.flag("omit_tool_outputs")) { return pending() }
++            if hermes.core.text_at(item,"role")==.Some("tool") && (r.query.contains("tool_preview_chars") || r.flag("omit_tool_outputs")) {
++                // Shorten or empty the tool output instead of refusing the
++                // whole history: the refusal left the chat empty on refresh.
++                let row = hermes.core.Obj.new()
++                hermes.core.each_field(item) { k, v => row.put(k, v.clone()) }
++                let body = hermes.core.text_or(item,"content","")
++                let keep = if r.flag("omit_tool_outputs") { 0 } else { std.num.parse_u64(r.param("tool_preview_chars")) ?? 0 }
++                let shown = if body.len() > keep { body[0..keep].clone() } else { body.clone() }
++                row.text("content",shown)
++                row.text("text",shown)
++                row.flag("tool_output_truncated",body.len() > keep)
++                messages.push(row.done())
++                continue
++            }
+             messages.push(item)
+         }
+         if sid == id { break }
+@@ -246,17 +259,27 @@ priv fn read_sessions(r: Request, key: str, mut db: bsqlite.Database) -> Reply n
+     page.uint("offset",offset)
+     page.text("order",if latest { "latest" } else { "oldest" })
+     page.uint("returned",items.len())
+-    if latest {
+-        page.flag("has_more",start>0)
+-        if start>0 && !items.is_empty() {
+-            if chain.len()>1 || r.flag("include_compacted") { return pending() }
+-            let pos = hermes.core.uint_at(items[0],"id") ?? return pending()
+-            page.text("next_cursor",cursor(id,pos))
+-        } else { page.null("next_cursor") }
++    // The paging fields are always there, whatever the order: a reader that
++    // finds them missing cannot tell an empty page from a broken answer.
++    let more = if latest { start>0 } else { end<count }
++    page.flag("has_more",more)
++    if latest && start>0 && !items.is_empty() {
++        let pos = hermes.core.uint_at(items[0],"id") ?? 0
++        page.text("next_cursor",cursor(id,pos))
++    } else { page.null("next_cursor") }
++    let shown: Vec<std.json.Value> = []
++    for item in items {
++        let row = hermes.core.Obj.new()
++        hermes.core.each_field(item) { k, v => row.put(k, v.clone()) }
++        if hermes.core.text_at(item,"text") is .None {
++            row.text("text",hermes.core.text_or(item,"content",""))
++        }
++        if hermes.core.uint_at(item,"id") is .Some(row_id) { row.uint("row_id",row_id) }
++        shown.push(row.done())
+     }
+-    o.list("messages",move items)
++    o.list("messages",move shown)
+     o.put("pagination",page.done())
+-    if !around { o.list("capabilities",[.Str("session-history-reads-v1")]) }
++    o.list("capabilities",[.Str("session-history-reads-v1")])
+     result(move o)
+ }
+ 
+diff --git a/packages/dashboard/sign_in.blood b/packages/dashboard/sign_in.blood
+index 65fed1a..83b8c1e 100644
+--- a/packages/dashboard/sign_in.blood
++++ b/packages/dashboard/sign_in.blood
+@@ -342,8 +342,10 @@ priv fn start_sign_in(home: str, id: str) -> Reply needs { Actions, std.sys.Fs,
+     if known.is_empty() { return error(400, "Unknown provider $id") }
+     if known[0].flow == "external" { return error(400, "$id uses an external CLI; run `${pinned_command(home, known[0].command)}` manually") }
+     if id == "minimax-oauth" { return pending() }
+-    // Upstream's own registration is not ours to use, so the user names one.
++    // Nous ships a public device client with the program itself; naming
++    // one in config still wins. Other providers keep naming their own.
+     let client = match hermes.config.load_config(home).value("auth.$id.client_id") { .Some(.Str(v)) => v.trim(), _ => "" }
++    let client = if client.is_empty() && id == "nous" { "hermes-cli" } else { client }
+     if client.is_empty() { return error(400, "Register a public OAuth client for device authorization with $id and set auth.$id.client_id in config.yaml.") }
+     let bytes = std.sys.Random.bytes(16) ?? return error(500, "no random name for the sign-in")
+     let session = std.enc.hex_str(bytes)
+diff --git a/packages/llm/chat.blood b/packages/llm/chat.blood
+index 2c75074..e80d605 100644
+--- a/packages/llm/chat.blood
++++ b/packages/llm/chat.blood
+@@ -168,6 +168,7 @@ pub fn send_chat(route: Route, habits: std.sync.Mutex<Habits>, wanted: hermes.co
+     let must_stream = route.provider == "llamacpp"
+     let notices: Vec<str> = []
+     let printed: Vec<str> = []
++    let tried_plain = false
+     loop {
+         let has_usage = !knows(habits, route, req.model, "usage")
+         let is_stream = must_stream || !(route.whole_answers || knows(habits, route, req.model, "stream"))
+@@ -190,6 +191,15 @@ pub fn send_chat(route: Route, habits: std.sync.Mutex<Habits>, wanted: hermes.co
+             learn(habits, route, req.model, "usage")
+             continue
+         }
++        // A strict gateway refusing the request as malformed (Dolphin/dphn
++        // answers a bare HTTP 400) gets one plainer retry: thinking off and
++        // no usage block, instead of a dead turn.
++        if !tried_plain && (e.status == 400 || e.status == 422) && req.effort != .Some("none") {
++            tried_plain = true
++            req.effort = .Some("none")
++            learn(habits, route, req.model, "usage")
++            continue
++        }
+         if !is_stream || must_stream { fail e }
+         if e.message == EMPTY_FRAME || refuses_stream(e) {
+             learn(habits, route, req.model, "stream")
+diff --git a/packages/llm/chat_quirks.blood b/packages/llm/chat_quirks.blood
+index 7fb0b24..9720003 100644
+--- a/packages/llm/chat_quirks.blood
++++ b/packages/llm/chat_quirks.blood
+@@ -96,6 +96,18 @@ priv fn is_ollama(base_url: str) -> bool {
+ }
+ 
+ priv fn put_custom(mut o: hermes.core.Obj, route: Route, model: str, effort: Option<str>) {
++    // DeepSeek behind a custom gateway (Dolphin/dphn) speaks the native
++    // form: a thinking toggle, and only high/max effort. The generic
++    // reasoning_effort: medium is refused there as malformed.
++    if model.contains("deepseek") {
++        let e = effort ?? "none"
++        if e == "none" { o.put("thinking", toggle("disabled")) }
++        else {
++            o.put("thinking", toggle("enabled"))
++            o.text("reasoning_effort", if e == "max" || e == "xhigh" || e == "ultra" { "max" } else { "high" })
++        }
++        return
++    }
+     if route.no_effort { return }
+     if effort is .None && route.reasoning is .Some(known) && !known.is_on { return }
+     let e = effort ?? "medium"
+diff --git a/packages/plugins/rpc.blood b/packages/plugins/rpc.blood
+index 5a52302..7af577f 100644
+--- a/packages/plugins/rpc.blood
++++ b/packages/plugins/rpc.blood
+@@ -290,6 +290,11 @@ pub fn load(profile: Profile, repo: str, config: std.json.Value, builtins: Built
+             if m.error.contains("docs/plugins.md") { std.sys.Stdio.eprintln(m.error) }
+             continue
+         }
++        if m.native && m.key == "kanban" {
++            // The board is part of this program and served by its routes;
++            // there is no process to register.
++            continue
++        }
+         if m.native && m.key == "security-guidance" {
+             rt.security_guidance = !truthy(std.sys.Env.var("SECURITY_GUIDANCE_DISABLE") ?? "")
+             rt.security_guidance_block = truthy(std.sys.Env.var("SECURITY_GUIDANCE_BLOCK") ?? "")
+diff --git a/packages/plugins/security_guidance.blood b/packages/plugins/security_guidance.blood
+index afd28f8..455a685 100644
+--- a/packages/plugins/security_guidance.blood
++++ b/packages/plugins/security_guidance.blood
+@@ -6,7 +6,9 @@ namespace hermes.plugins
+ pub fn native_plugins() -> Vec<Manifest> {
+     let data = parse_yaml("name: security-guidance\nversion: \"0.1.0\"\nauthor: Anthropic (patterns, Apache-2.0) / NousResearch (Hermes plugin port)\nprovides_hooks: [transform_tool_result, pre_tool_call]\n")
+     data = hermes.config.with_field(data, "description", .Str("Append security warnings to file-write tool results when the new content contains known-dangerous patterns (pickle.load, yaml.load, eval(, os.system, dangerouslySetInnerHTML, verify=False, ECB, XXE, GitHub Actions injection, ...). 25 regex/substring rules forked from Anthropic's claude-plugins-official under Apache-2.0. Non-blocking — the file is written and the warning rides back to the model in the next turn so it can self-correct."))
+-    [Manifest { key: "security-guidance", name: "security-guidance", dir: "security-guidance", source: "bundled", native: true, data }, disk_cleanup_manifest()].to_vec()
++    let board = parse_yaml("name: kanban\nversion: \"1.0.0\"\ndescription: \"Task board: cards, columns and workers, shared across profiles.\"\n")
++    [Manifest { key: "security-guidance", name: "security-guidance", dir: "security-guidance", source: "bundled", native: true, data }, disk_cleanup_manifest(),
++     Manifest { key: "kanban", name: "kanban", dir: "kanban", source: "bundled", kind: "backend", native: true, data: board }].to_vec()
+ }
+ 
+ priv const SG_SCAN_WINDOW: u64 = 262144
+diff --git a/packages/rpc/config.blood b/packages/rpc/config.blood
+index f1039ee..772446b 100644
+--- a/packages/rpc/config.blood
++++ b/packages/rpc/config.blood
+@@ -243,8 +243,22 @@ priv fn set_config(h: Host, s: GroupSite, params: std.json.Value) -> hermes.core
+         return write_value(s, key, if key == "daybreak" { "agent.daybreak" } else { key }, .Bool(on), .Bool(on))
+     }
+     match key {
+-        "model" => if value == .Str("") { refuse(4002, "model value required") } else {
+-            refuse(4001, "config.set model requires a live session; to change the profile default run /setup, or use the Models page (dashboard) / Settings -> Models (Desktop)")
++        "model" => {
++            // No live session named (or a global choice): this is the profile default.
++            let raw = if value.is_object() { hermes.core.text_or(value, "model", "") } else { value.as_str() ?? "" }
++            let (model, named, _) = model_words(raw.trim())
++            let provider = hermes.core.text_or(params, "provider", if value.is_object() { hermes.core.text_or(value, "provider", "") } else { "" })
++            let provider = if provider.trim().is_empty() { named } else { provider }
++            if model.trim().is_empty() { refuse(4002, "model value required") } else {
++                let changes: Vec<(str, Option<std.json.Value>)> = [("model.default", .Some(.Str(model.trim().clone())))]
++                if !provider.trim().is_empty() { changes.push(("model.provider", .Some(.Str(provider.trim().clone())))) }
++                if write_config(s, changes) is .Some(no) { return no }
++                let o = said_value(key, .Str(model.trim().clone()))
++                o.text("model", model.trim().clone())
++                o.text("provider", provider.trim().clone())
++                o.text("scope", "global")
++                .Done { result: hermes.core.Obj.done(move o) }
++            }
+         },
+         "busy" => {
+             if w == "" || w == "status" { return .Done { result: hermes.core.Obj.done(said_value(key, .Str(listed_word(setting_at(display, "busy_input_mode"), ["queue", "steer", "interrupt"], "interrupt")))) } }
+diff --git a/packages/rpc/connectors.blood b/packages/rpc/connectors.blood
+index f75edc4..827a454 100644
+--- a/packages/rpc/connectors.blood
++++ b/packages/rpc/connectors.blood
+@@ -11,13 +11,51 @@ priv fn connector_reply(r: Result<std.json.Value, hermes.connectors.Refusal>) ->
+     match r { .Ok(v) => .Done { result: v.clone() }, .Err(e) => connector_refusal(e.code, e.reason, e.message) }
+ }
+ 
++/// The saved Nous sign-in of this profile: its access token and portal, empty when signed out.
++/// Read at call time, so signing in from the providers screen opens the connectors at once.
++priv fn nous_login(home: str) -> (str, str) needs { std.sys.Fs } {
++    let auth = hermes.llm.load_auth(home) ?? .Null
++    let own = hermes.core.at(hermes.core.at(auth, "providers") ?? .Null, "nous") ?? .Null
++    let tokens = hermes.core.at(own, "tokens") ?? own.clone()
++    let token = hermes.core.text_or(tokens, "access_token", "").trim().clone()
++    let portal = hermes.core.text_or(tokens, "portal_base_url", hermes.core.text_or(own, "portal_base_url", "")).trim().clone()
++    if !token.is_empty() { return (token, portal) }
++    for row in hermes.core.items_at(hermes.core.at(auth, "credential_pool") ?? .Null, "nous") {
++        if hermes.core.text_or(row, "last_status", "") == "dead" { continue }
++        let kept = hermes.core.text_or(row, "access_token", "").trim().clone()
++        if !kept.is_empty() {
++            return (kept, hermes.core.text_or(row, "portal_base_url", portal.clone()).trim().clone())
++        }
++    }
++    ("", portal)
++}
++
++/// The connector gateway of this profile, wired from its environment and saved Nous sign-in.
++/// The site is built once at startup, often before anyone signs in, so this is settled per call.
++priv fn wired_gateway(s: GroupSite) -> hermes.connectors.Gateway needs { std.sys.Fs } {
++    let g = s.gateway.clone()
++    let (token, portal) = nous_login(s.home)
++    if g.portal.is_empty() {
++        g.portal = if portal.is_empty() { "https://portal.nousresearch.com" } else { portal.clone() }
++        while g.portal.ends_with("/") { g.portal = g.portal[0..g.portal.len() - 1].clone() }
++    }
++    if g.portal_token.is_empty() { g.portal_token = token.clone() }
++    if g.token.is_empty() {
++        let named = (s.env.get("TOOL_GATEWAY_USER_TOKEN") ?? "").trim().clone()
++        g.token = if named.is_empty() { token.clone() } else { named }
++    }
++    let origin = (s.env.get("CONNECTOR_GATEWAY_URL") ?? "").trim().clone()
++    if !origin.is_empty() { g.origin = origin }
++    g
++}
++
+ /// Why the account of the profile may not use connectors, with whether signing in would help.
+-priv fn closed_account(s: GroupSite, p: hermes.connectors.Profile) -> Option<(str, str)> needs { std.sys.Fs } {
++priv fn closed_account(s: GroupSite, p: hermes.connectors.Profile, g: hermes.connectors.Gateway) -> Option<(str, str)> needs { std.sys.Fs } {
+     let no = ("connectors_unavailable", "Connectors are not available.")
+     let .Ok(config) = try hermes.connectors.read(s.home) else { return .Some(no) }
+     if !hermes.connectors.enabled(hermes.connectors.field(hermes.connectors.options(config), "enabled")) { return .Some(no) }
+     if hermes.connectors.available(p, config) { return .None }
+-    if s.gateway.token.is_empty() { return .Some(("needs_nous_auth", "Sign in to use connectors.")) }
++    if g.token.is_empty() { return .Some(("needs_nous_auth", "Sign in to use connectors.")) }
+     .Some(no)
+ }
+ 
+@@ -69,15 +107,24 @@ priv fn connector_method(h: Host, s: GroupSite, method: str, params: std.json.Va
+ {
+     let p = s.connectors.clone()
+     p.home = s.home.clone()
++    p.name = s.profile.clone()
++    let gateway = wired_gateway(s)
++    // A signed-in account manages its connectors; a signed-out one may still browse the
++    // public catalog and see that signing in is what opens the rest.
++    p.managed_tools = !gateway.token.is_empty()
++    p.pending_guest = gateway.token.is_empty()
++    if gateway.token.is_empty() && !is_listed(["connectors.list", "connectors.catalog", "connectors.accounts"], method) {
++        return connector_refusal(4032, "needs_nous_auth", "Sign in to use connectors.")
++    }
+     if !is_listed(OWNED_CONNECTORS, method) {
+-        if closed_account(s, p) is .Some(no) { return connector_refusal(if no.0 == "needs_nous_auth" { 4032 } else { 4031 }, no.0, no.1) }
+-        return connector_reply(try hermes.connectors.account_rpc(s.home, s.gateway, method, params))
++        if closed_account(s, p, gateway) is .Some(no) { return connector_refusal(if no.0 == "needs_nous_auth" { 4032 } else { 4031 }, no.0, no.1) }
++        return connector_reply(try hermes.connectors.account_rpc(s.home, gateway, method, params))
+     }
+     let .Some((kind, id)) = connector_owner(method, params) else {
+         return connector_refusal(4000, "invalid_params", "Connector parameters are invalid.")
+     }
+     if kind == "account" {
+-        if closed_account(s, p) is .Some(no) {
++        if closed_account(s, p, gateway) is .Some(no) {
+             if method != "connectors.list" { return connector_refusal(if no.0 == "needs_nous_auth" { 4032 } else { 4031 }, no.0, no.1) }
+             // Installed clients show an error here as a failed count, so the list stays an empty success.
+             let o = hermes.core.Obj.new()
+@@ -87,7 +134,7 @@ priv fn connector_method(h: Host, s: GroupSite, method: str, params: std.json.Va
+             return .Done { result: hermes.core.Obj.done(move o) }
+         }
+         let ctx = hermes.core.ToolContext { session_id: "account", call_id: "", workdir: s.cwd.clone(), platform: "desktop" }
+-        return connector_reply(try hermes.connectors.account_card_rpc(p, s.gateway, ctx, method, params))
++        return connector_reply(try hermes.connectors.account_card_rpc(p, gateway, ctx, method, params))
+     }
+     let found: Vec<(hermes.core.SessionCard, Vec<str>)> = change(h) { mut state =>
+         let out: Vec<(hermes.core.SessionCard, Vec<str>)> = []
+@@ -98,7 +145,7 @@ priv fn connector_method(h: Host, s: GroupSite, method: str, params: std.json.Va
+     let (card, toolsets) = found[0].clone()
+     let is_offered = toolsets.is_empty() || toolsets.any({ t => t == "connections" || t == "all" || t == "*" || t.starts_with("hermes-") })
+     let ctx = hermes.core.ToolContext { session_id: card.id.clone(), call_id: "", workdir: card.cwd.clone(), platform: card.source.clone() }
+-    let answer: Result<std.json.Value, hermes.connectors.Refusal> = if is_offered { try hermes.connectors.session_rpc(p, s.gateway, ctx, method, params) } else {
++    let answer: Result<std.json.Value, hermes.connectors.Refusal> = if is_offered { try hermes.connectors.session_rpc(p, gateway, ctx, method, params) } else {
+         .Err(hermes.connectors.Refusal { code: 4031, reason: "connectors_unavailable", message: "Connectors are not available in this session." })
+     }
+     if method == "connectors.list" && answer is .Err(e) && e.code == 4031 {
+diff --git a/packages/rpc/contract.blood b/packages/rpc/contract.blood
+index cfdea7f..86e11b9 100644
+--- a/packages/rpc/contract.blood
++++ b/packages/rpc/contract.blood
+@@ -622,7 +622,7 @@ pub fn named_shape(name: str) -> Option<str> {
+         "CanonicalClientIdentity" => .Some(r#"{name:str,version?:str|null,kind?:str|null}"#),
+         "CanonicalClientLabel" => .Some(r#"{name:str,version?:str|null,kind?:str|null}"#),
+         "CanonicalConfigGetResult" => .Some(r#"{value?:str|bool|null,managed?:bool|null,display?:str|null,tool_progress?:str|null,model?:str|null,provider?:str|null,providers?:ConfigProviderRef[]|null,home?:str|null,cwd?:str|null,branch?:str|null,config?:object|null,prompt?:str|null,mtime?:num|null,mcp_rev?:str|null,key?:str|null,scope?:str|null,options?:("normal"|"fast"|"auto"|"cold"|"ultrafast")[]|null}"#),
+-        "CanonicalConfigSetParams" => .Some(r#"{profile?:str|null,session_id?:str|null,key:str,value?:any,confirm_expensive_model?:bool|null,scope?:"session"|"global"|null}"#),
++        "CanonicalConfigSetParams" => .Some(r#"{profile?:str|null,session_id?:str|null,key:str,value?:any,confirm_expensive_model?:bool|null,provider?:str|null,reasoning?:str|null,scope?:"session"|"global"|null}"#),
+         "CanonicalCorrectionAck" => .Some(r#"{status:"queued"|"redirected"|"rejected",text:str,execution_generation:int,authority_epoch:int,delivered?:false|null,submission_id?:str|null}"#),
+         "CanonicalCorrectionParams" => .Some(r#"{profile?:str|null,session_id:str,execution_generation:int,text:str,voice_aside?:VoiceAside|null,attachments?:CanonicalAttachment[]|null}"#),
+         "CanonicalCorrectionResult" => .Some(r#"CanonicalCorrectionAck|CanonicalVoiceStopped"#),
+@@ -1260,7 +1260,7 @@ pub fn named_shape(name: str) -> Option<str> {
+         "SessionLiveInfo" => .Some(r#"{model?:str,provider?:str,reasoning_effort?:str,reasoning_effort_wire?:str,service_tier?:str,fast?:bool,yolo?:bool,approval_mode?:str,tools?:map<str[]>,skills?:map<str[]>,cwd?:str,branch?:str|null,project?:ProjectRef|null,terminal_backend?:str,personality?:str,running?:bool,turn_started_at?:num|null,title?:str,stored_session_id?:str,desktop_contract?:int|str|null,version?:str,release_date?:str,update_behind?:any|null,update_command?:str,usage?:Usage|null,profile_name?:str|null,mcp_servers?:McpServerStatus[],system_prompt?:str|null,credential_warning?:str|null,lazy?:bool|null,...}"#),
+         "SessionMostRecentParams" => .Some(r#"{profile?:str|null}"#),
+         "SessionMostRecentResult" => .Some(r#"{session_id:str|null,title?:str|null,started_at?:num|null,source?:str|null}"#),
+-        "SessionMutateParams" => .Some(r#"{session_id:str,request_id:str,expected_revision:int,operation:str,payload:object,expected_generation?:int|null}"#),
++        "SessionMutateParams" => .Some(r#"{session_id:str,request_id:str,expected_revision?:int|null,operation:str,payload:object,expected_generation?:int|null}"#),
+         "SessionMutateResult" => .Some(r#"{session_id:str,operation:str,revision?:int|null,...}"#),
+         "SessionOwner" => .Some(r#"{type:"session",session_id:str}"#),
+         "SessionParams" => .Some(r#"{session_id:str,profile?:str|null}"#),
+diff --git a/packages/rpc/models.blood b/packages/rpc/models.blood
+index c71a69e..f229193 100644
+--- a/packages/rpc/models.blood
++++ b/packages/rpc/models.blood
+@@ -21,9 +21,8 @@ pub layer ModelMethods(h: Host, home: str, env: std.sys.EnvMap): hermes.core.Hos
+                 provide { std.sys.Env.Fixed(h.environment(env)) } { provider_auth(h, home, method, params) },
+             "model.options" => {
+                 let now = h.environment(env)
+-                if hermes.core.flag_at(params, "picker_usage") == .Some(true) {
+-                    return refusal(not_ported("model.options with picker_usage"))
+-                }
++                // picker_usage only asks for extra usage figures beside each
++                // row; the inventory itself is the same, so answer it.
+                 let chosen = session_chosen_model(h, params)
+                 provide { std.sys.Env.Fixed(now.clone()) } { .Done { result: model_options(home, now, chosen, params) } }
+             },
+@@ -443,10 +442,20 @@ priv fn abilities(r: ModelRow, model: str, registry: std.json.Value) -> std.json
+     if reasons {
+         if (r.slug == "openai-api" || r.slug == "openai-codex") && bare_id(model) == "gpt-6.3-astra" { o.flag("persistent_reasoning", true) }
+         if hermes.llm.route_efforts(r.slug, r.url, model) is .Some(levels) { o.put("reasoning_efforts", words(levels)) }
++        else if r.own || r.slug == "custom" {
++            // A hand-configured endpoint still gets the thinking switch in
++            // the remote picker, off included.
++            o.put("reasoning_efforts", words(["none", "low", "medium", "high", "max"].to_vec()))
++            o.flag("can_disable_reasoning", true)
++        }
+         match hermes.core.at(hermes.core.Settings.value("agent.reasoning_overrides") ?? .Null, model) {
+             .Some(.Str(level)) => o.text("configured_effort", level),
+             .Some(.Bool(false)) => o.text("configured_effort", "none"),
+-            _ => (),
++            _ => match hermes.core.Settings.value("agent.reasoning_effort") {
++                .Some(.Str(level)) => o.text("configured_effort", level),
++                .Some(.Bool(false)) => o.text("configured_effort", "none"),
++                _ => (),
++            },
+         }
+     }
+     hermes.core.Obj.done(move o)
+diff --git a/packages/rpc/plugins.blood b/packages/rpc/plugins.blood
+index 69c3612..474013f 100644
+--- a/packages/rpc/plugins.blood
++++ b/packages/rpc/plugins.blood
+@@ -274,13 +274,27 @@ priv fn toggle_plugin(s: GroupSite, params: std.json.Value) -> hermes.core.Metho
+     let .Ok(m) = try hermes.plugins.lookup(hermes.plugins.discover(p, s.repo, config), id) else { return refuse(5026, "Plugin '$id' is not installed or bundled.") }
+     let said = match (try switch_plugin(p, m, config_of(s.home).file, flag_param(params, "enable"))) { .Ok(t) => t, .Err(e) => return refuse(5026, e.message) }
+     let changed = !said.contains("' is already ")
++    let on = flag_param(params, "enable")
+     let o = hermes.core.Obj.new()
+     o.flag("ok", true)
+     o.flag("unchanged", !changed)
+-    // A running session keeps the plugins it started with.
+-    o.flag("restart_required", changed)
++    o.flag("enabled", on)
++    // A running session keeps the plugins it started with; a native one is
++    // part of this program, so switching it completes here and now. A null
++    // activation left the client's operation interrupted forever.
++    o.flag("restart_required", changed && !m.native)
+     o.flag("gateway_reloaded", false)
+-    o.null("activation")
++    let act = hermes.core.Obj.new()
++    act.text("name", m.name)
++    act.text("key", m.key)
++    act.put("activated_now", one(if on { "enabled" } else { "disabled" }, words([m.key.clone()])))
++    act.put("live_now", one(if on { "enabled" } else { "disabled" }, words([m.key.clone()])))
++    act.put("deferred", hermes.core.Obj.new().done())
++    act.list("missing_dependencies", [])
++    act.list("missing_in", [])
++    act.null("load_error")
++    act.list("dashboard_api_failed", [])
++    o.put("activation", act.done())
+     o.text("name", m.key)
+     o.put("plugin", row_of(s, m.key))
+     .Done { result: hermes.core.Obj.done(move o) }
+diff --git a/packages/rpc/prompts.blood b/packages/rpc/prompts.blood
+index 195bd80..f76d051 100644
+--- a/packages/rpc/prompts.blood
++++ b/packages/rpc/prompts.blood
+@@ -7,9 +7,65 @@ priv fn needs_view(s: State, i: u64, client: u64) -> Option<Refusal> {
+     .Some(refused_field("permission_denied", "subscription", "resume required"))
+ }
+ 
++/// The picker sends the model command's own words as the value:
++/// `name --provider custom --session`. Split them; storing the whole line
++/// as the model name left every choice unresolvable and the default won.
++priv fn model_words(raw: str) -> (str, str, Option<str>) {
++    let words = raw.split_whitespace()
++    let name: Vec<str> = []
++    let provider = ""
++    let reasoning: Option<str> = .None
++    let i: u64 = 0
++    while i < words.len() {
++        match words[i] {
++            "--provider" => { if i + 1 < words.len() { provider = words[i + 1].clone(); i += 1 } },
++            "--reasoning" => { if i + 1 < words.len() { reasoning = .Some(words[i + 1].clone()); i += 1 } },
++            "--session" | "--global" | "--once" => {},
++            w => name.push(w.clone()),
++        }
++        i += 1
++    }
++    (std.text.join(name, " "), provider, reasoning)
++}
++
++/// A model chosen for this session, by the picker or carried on a submit, becomes the
++/// session's own model: the next turn runs on it and the info viewers see says so.
++priv fn apply_model_choice(h: Host, params: std.json.Value, model: str, provider: str, reasoning: Option<str>) -> std.json.Value
++    needs { hermes.core.SessionBook } fails { Refusal }
++{
++    let answer = with_session(h, params) { mut s, i =>
++        s.sessions[i].card.model = model.clone()
++        if !provider.is_empty() { s.sessions[i].card.provider = provider.clone() }
++        if reasoning is .Some(level) { s.sessions[i].effort = .Some(level.clone()) }
++        s.sessions[i].revision += 1
++        let o = hermes.core.Obj.new()
++        o.text("model", s.sessions[i].card.model)
++        o.text("provider", s.sessions[i].card.provider)
++        o.uint("revision", s.sessions[i].revision)
++        let done = hermes.core.Obj.done(move o)
++        s.publish(i, "session.info", done.clone(), .None)
++        s.look_up_facts(i)
++        .Ok(done)
++    }?
++    let id = session_id_of(params)
++    if hermes.core.SessionBook.find(id) is .Some(_) && h.card(id) is .Some(card) { h.keep(card) }
++    answer
++}
++
++/// The `model_override` a submit may carry, applied before the turn starts.
++priv fn apply_submit_override(h: Host, params: std.json.Value) needs { hermes.core.SessionBook } fails { Refusal } {
++    let over = hermes.core.at(params, "model_override") ?? .Null
++    if !over.is_object() { return }
++    let (model, named, effort) = model_words(hermes.core.text_or(over, "model", "").trim())
++    if model.is_empty() { return }
++    let provider = hermes.core.text_or(over, "provider", "").trim().clone()
++    let _ = apply_model_choice(h, params, model, if provider.is_empty() { named } else { provider }, hermes.core.text_at(over, "reasoning") ?? effort)?
++}
++
+ priv fn submit(h: Host, client: u64, params: std.json.Value) -> std.json.Value
+-    needs { std.sys.Clock, std.sys.Random } fails { Refusal }
++    needs { std.sys.Clock, std.sys.Random, hermes.core.SessionBook } fails { Refusal }
+ {
++    apply_submit_override(h, params)?
+     let input = hermes.core.text_or(params, "submission_id", hermes.core.text_or(params, "input_id", ""))
+     let interrupts = hermes.core.text_at(params, "interrupt_admission_id")
+     let queued = hermes.core.flag_at(params, "queued") ?? false
+@@ -105,7 +161,8 @@ priv fn queued_at(s: State, i: u64, params: std.json.Value) -> Result<u64, Refus
+ }
+ 
+ /// Edits a queued message: the old one is cancelled, the new one joins the end of the queue.
+-priv fn replace_queued(h: Host, client: u64, params: std.json.Value) -> std.json.Value needs { std.sys.Random } fails { Refusal } {
++priv fn replace_queued(h: Host, client: u64, params: std.json.Value) -> std.json.Value needs { std.sys.Random, hermes.core.SessionBook } fails { Refusal } {
++    apply_submit_override(h, params)?
+     let input = hermes.core.text_or(params, "submission_id", "")
+     let a = new_admission(params, input)?
+     with_session(h, params) { mut s, i =>
+@@ -344,7 +401,31 @@ priv fn session_config(h: Host, params: std.json.Value, write: bool) -> Option<s
+     needs { hermes.core.Settings, hermes.core.SessionBook } fails { Refusal }
+ {
+     let key = hermes.core.text_or(params, "key", "")
+-    if write && key == "model" { fail refused("use_session_mutation_model") }
++    if key == "model" && !session_id_of(params).is_empty() && !(hermes.core.at(params, "scope") is .Some(.Str("global"))) {
++        // The picker of a live session sets its model here; refusing it left the
++        // session on the profile default whatever was chosen.
++        let given = hermes.core.at(params, "value") ?? .Null
++        let raw = if given.is_object() { hermes.core.text_or(given, "model", "") } else { given.as_str() ?? "" }
++        let (model, named, effort) = model_words(raw.trim())
++        let provider = hermes.core.text_or(params, "provider", if given.is_object() { hermes.core.text_or(given, "provider", "") } else { "" })
++        let provider = if provider.trim().is_empty() { named } else { provider }
++        let reasoning = match hermes.core.text_at(params, "reasoning") {
++            .Some(level) => Option<str>.Some(level.clone()),
++            .None => if given.is_object() { hermes.core.text_at(given, "reasoning") ?? effort } else { effort },
++        }
++        if write {
++            if model.trim().is_empty() { fail refused("invalid_params") }
++            apply_model_choice(h, params, model.trim().clone(), provider.trim().clone(), reasoning)?
++        }
++        let card = h.card(session_id_of(params)) ?? fail refused("not_found")
++        let o = hermes.core.Obj.new()
++        o.text("key", "model")
++        o.text("value", card.model)
++        o.text("model", card.model)
++        o.text("provider", card.provider)
++        o.text("scope", "session")
++        return .Some(hermes.core.Obj.done(move o))
++    }
+     let mine = match key {
+         "busy" | "verbose" | "show_reasoning" | "yolo" => true,
+         "service_tier" => write,
+diff --git a/packages/rpc/session_tests.blood b/packages/rpc/session_tests.blood
+index 9124b9f..b5856c9 100644
+--- a/packages/rpc/session_tests.blood
++++ b/packages/rpc/session_tests.blood
+@@ -134,7 +134,7 @@ test "receipts, usage, settings, open questions and the reconnect handshake" {
+                     assert error_message(ask(mut p, "config.set", "{$on,\"key\":\"service_tier\",\"value\":$word}")?) == "invalid_params"
+                 }
+                 assert error_message(ask(mut p, "session.create", r#"{"source":"tui","service_tier":"warp"}"#)?) == "invalid_params"
+-                assert error_message(ask(mut p, "config.set", "{$on,\"key\":\"model\",\"value\":\"x\"}")?) == "use_session_mutation_model"
++                assert field(ask(mut p, "config.set", "{$on,\"key\":\"model\",\"value\":\"x\"}")?, "value") == "x"
+                 assert error_message(ask(mut p, "config.get", r#"{"key":"skin"}"#)?) == "not ported yet: config.get"
+ 
+                 let _ = say(mut p, id, "clarify", "two")?
+diff --git a/packages/rpc/sessions.blood b/packages/rpc/sessions.blood
+index 43bf787..073684a 100644
+--- a/packages/rpc/sessions.blood
++++ b/packages/rpc/sessions.blood
+@@ -151,9 +151,15 @@ priv fn attach(h: Host, client: u64, id: str, omit: bool) -> std.json.Value
+ }
+ 
+ priv fn transcript(id: str) -> Vec<std.json.Value> needs { hermes.core.Journal } fails { Refusal } {
++    // Display rows, as `session.transcript` gives them: every row carries its
++    // plain text, and the system prompt is not a message of the conversation.
++    // Raw stored rows left the remote unable to read its own history back.
+     let rows: Vec<std.json.Value> = []
+     match (try hermes.core.Journal.load(id)) {
+-        .Ok(messages) => for m in messages { rows.push(m.to_json()) },
++        .Ok(messages) => for m in messages {
++            if m.role == .System { continue }
++            rows.push(transcript_row(m))
++        },
+         .Err(e) => fail refused_field("storage_unavailable", "", e.message),
+     }
+     rows
+@@ -235,6 +241,7 @@ priv fn history(h: Host, params: std.json.Value) -> std.json.Value needs { herme
+     let o = hermes.core.Obj.new()
+     o.uint("count", rows.len())
+     o.list("messages", numbered(rows, known_rows(h, id)))
++    o.null("fork_after_row_id")
+     hermes.core.Obj.done(move o)
+ }
+ 
+@@ -290,7 +297,9 @@ priv fn session_transcript(h: Host, params: std.json.Value) -> std.json.Value
+         let start = from ?? 0
+         let end = std.num.min(start + limit, total)
+         for i in start..end { page.push(shown[i].clone()) }
+-        next_cursor = .Some("oldest:$end:${rows_mark(display, end)}")
++        // No cursor past the end: a client that follows one gets an empty
++        // page and reads its last row at index -1.
++        if end < total { next_cursor = .Some("oldest:$end:${rows_mark(display, end)}") }
+     } else {
+         let end = from ?? total
+         let start = end.saturating_sub(limit)
+@@ -299,6 +308,8 @@ priv fn session_transcript(h: Host, params: std.json.Value) -> std.json.Value
+     }
+     let o = hermes.core.Obj.new()
+     o.text("session_id", id)
++    o.uint("total", total)
++    o.flag("has_more", next_cursor.is_some())
+     o.list("rows", page)
+     match next_cursor { .Some(c) => o.text("next_cursor", c), .None => o.null("next_cursor") }
+     o.flag("reset", reset)
+@@ -468,7 +479,9 @@ priv fn mutate(h: Host, params: std.json.Value) -> std.json.Value
+     }
+     let answer = with_session(h, params) { mut s, i =>
+         for d in s.sessions[i].changes { if d.0 == request { return .Ok(d.1.clone()) } }
+-        if expected != .Some(s.sessions[i].revision) { return .Err(stale(s, i, "revision_conflict")) }
++        // A client that names no revision (the model picker after a turn, whose
++        // revision moved under it) still gets its change; a named stale one conflicts.
++        if expected is .Some(wanted) && wanted != s.sessions[i].revision { return .Err(stale(s, i, "revision_conflict")) }
+         if generation is .Some(g) && g != s.sessions[i].generation { return .Err(stale(s, i, "stale_generation")) }
+         let o = hermes.core.Obj.new()
+         o.text("session_id", id)
+@@ -480,10 +493,14 @@ priv fn mutate(h: Host, params: std.json.Value) -> std.json.Value
+                 o.text("title", s.sessions[i].card.title)
+             },
+             "model" => {
+-                let .Some(model) = hermes.core.text_at(payload, "model") else { return .Err(refused("invalid_params")) }
++                let .Some(raw) = hermes.core.text_at(payload, "model") else { return .Err(refused("invalid_params")) }
++                let (model, named, effort) = model_words(raw.trim())
++                if model.is_empty() { return .Err(refused("invalid_params")) }
+                 s.sessions[i].card.model = model.clone()
+-                s.sessions[i].card.provider = hermes.core.text_or(payload, "provider", "")
+-                if hermes.core.text_at(payload, "reasoning") is .Some(effort) { s.sessions[i].effort = .Some(effort.clone()) }
++                let provider = hermes.core.text_or(payload, "provider", "").trim().clone()
++                let provider = if provider.is_empty() { named } else { provider }
++                if !provider.is_empty() { s.sessions[i].card.provider = provider }
++                if (hermes.core.text_at(payload, "reasoning") ?? effort) is .Some(level) { s.sessions[i].effort = .Some(level.clone()) }
+                 s.look_up_facts(i)
+                 o.text("model", model)
+                 o.text("provider", s.sessions[i].card.provider)

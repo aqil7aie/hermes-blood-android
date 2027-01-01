@@ -18,7 +18,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/exp6-fixes.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/exp7-fixes.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -90,7 +90,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/exp6-fixes.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/exp7-fixes.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -241,4 +241,4 @@ jobs:
           tar -czf hermes-blood-android-arm64.tar.gz -C pkg hermes-blood-exp
           ls -lh hermes-blood-android-arm64.tar.gz
           sha256sum hermes-blood-android-arm64.tar.gz android/hermes-blood-android-arm64 | tee SHA256SUMS.txt
-          gh release create v0.2.0-exp6 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp6 connectors model history" --notes "Isolated experimental Android arm64 generic build from latest upstream. Connectors wired to the saved Nous sign-in and portal catalog; a model chosen in a live session sticks (picker, submit override, session mutation); history rows carry plain text and paging fields are always present. Checked against a mock provider, mock Nous portal and mock connector gateway over the remote RPC on the x86 dev build of the same source. Real Nous linking and the phone itself remain to be proven on the phone." || gh release upload v0.2.0-exp6 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create v0.2.0-exp7 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp7 history kanban plugins nous model" --notes "Isolated experimental Android arm64 generic build from latest upstream. History refresh no longer refused for tool rows or chains and paging ends cleanly; Kanban exposed as an enabled built-in plugin; native plugin toggles complete with an activation; Nous sign-in uses the program public device client; model picker words are parsed so switching in a live chat sticks. Checked against a mock provider, mock Nous portal and mock connector gateway over the remote RPC on the x86 dev build of the same source. Real Nous linking and the phone itself remain to be proven on the phone." || gh release upload v0.2.0-exp7 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
