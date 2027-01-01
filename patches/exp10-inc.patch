@@ -1,0 +1,724 @@
+diff --git a/app/recall.blood b/app/recall.blood
+--- a/app/recall.blood
++++ b/app/recall.blood
+@@ -70,6 +70,50 @@
+     }
+ }
+ 
++/// What earlier sessions said about this message, as a note for the model
++/// alone. It rides the turn's api_content like any other note, so it is
++/// neither shown nor indexed; the marker on each line is how a later turn
++/// knows the model has already been told. Empty for a trivial message, a
++/// message with no searchable word, or when nothing earlier matches.
++fn native_recall_note(query: str, ctx: hermes.core.ToolContext, history: [hermes.core.Message]) -> str needs { hermes.tools.Recall } {
++    if hermes.prompt.trivial_prompt(query) { return "" }
++    let asked = hermes.store.recall_query(query)
++    if asked.is_empty() { return "" }
++    let page = hermes.tools.Recall.fetch(hermes.tools.RecallQuery {
++        mode: "discover", session_id: "", profile: "", query: asked, limit: 3, window: 5
++        anchor: .None, detail: "", roles: [], sort: "", exclude: []
++    }, ctx)
++    if !page.error.is_empty() { return "" }
++    let seen = ""
++    for row in history {
++        seen.push(row.plain())
++        for (key, value) in row.carry {
++            if key == "api_content" { seen.push(value.as_str() ?? "") }
++        }
++    }
++    let lines: Vec<str> = []
++    let room: u64 = 1200
++    for row in page.rows {
++        let session = hermes.core.text_or(row, "session_id", "")
++        let source = hermes.core.text_or(row, "source", "")
++        // A cron job repeats the same words every day; it is not a memory.
++        if session.is_empty() || source == "cron" { continue }
++        let marker = "[memory:session:$session:${hermes.core.uint_at(row, "id") ?? 0}]"
++        if seen.contains(marker) || lines.any({ line => line.contains(marker) }) { continue }
++        let snippet = hermes.core.text_or(row, "snippet", "").replace(">>>", "").replace("<<<", "").replace("\n", " ").trim()
++        if snippet.is_empty() { continue }
++        let line = "- $marker $snippet"
++        if std.text.char_count(line) >= room {
++            if !lines.is_empty() { continue }
++            line = hermes.store.take_chars(line, room)
++        }
++        room -= std.text.char_count(line) + 1
++        lines.push(move line)
++    }
++    if lines.is_empty() { return "" }
++    hermes.prompt.memory_context(std.text.join(lines, "\n"))
++}
++
+ /// The store unlinks what a deleted session pointed at. This hands it the saved results that are older than sessions are
+ /// kept, and it removes those no message names. Results of a turn that never reached the store go this way.
+ fn sweep_archives(home: str, path: str, days: u64) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+diff --git a/app/turns.blood b/app/turns.blood
+--- a/app/turns.blood
++++ b/app/turns.blood
+@@ -370,6 +370,14 @@
+                     for path in sent.unseen { note = joined(note, picture_note(path, ctx, turn.platform)) }
+                     note = joined(note, sent.note)
+                 }
++                // Memory sits with the model from the first turn: what changed
++                // in the saved notes since this conversation last saw them,
++                // and what earlier sessions said about this message. Both ride
++                // the note into api_content, never the stored user text.
++                if !detached && !i.skip_memory && !i.safe_worker && !i.hosted && i.memory_enabled && i.native_recall {
++                    note = joined(note, hermes.prompt.memory_delta(i, prompt, history))
++                    note = joined(note, native_recall_note(turn.text, ctx.clone(), history))
++                }
+                 let looks = if sees { Map.new() } else { looks_of(history, i.home, ctx) }
+                 let ignored: Vec<str> = []
+                 let opts = hermes.agent.TurnOptions {
+diff --git a/packages/config/defaults.blood b/packages/config/defaults.blood
+--- a/packages/config/defaults.blood
++++ b/packages/config/defaults.blood
+@@ -805,6 +805,7 @@
+   },
+   "memory": {
+     "memory_enabled": true,
++    "native_recall": true,
+     "user_profile_enabled": true,
+     "prefetch_spill_enabled": false,
+     "write_approval": false,
+diff --git a/packages/connectors/account_rpc.blood b/packages/connectors/account_rpc.blood
+--- a/packages/connectors/account_rpc.blood
++++ b/packages/connectors/account_rpc.blood
+@@ -41,7 +41,14 @@
+             _=>if r.status==400 { fail invalid_policy() },
+         }
+     }
+-    fail unavailable(group)
++    // The Portal refusing the token is a sign-in that is over, not an outage: say so, so the client
++    // asks for a sign-in instead of showing the connectors as unavailable. The policy refusals above
++    // are about the member's scope and keep their own answer.
++    if (r.status==401 || r.status==403) && path!="/catalog/public" {
++        fail refusal(4032,"needs_nous_auth","Nous Portal sign-in has expired or was rejected (HTTP ${r.status}). Sign in to Nous again to use connectors.")
++    }
++    let noun=if group=="policy" || group=="catalog" { "is" } else { "are" }
++    fail refusal(5034,"${group}_unavailable","Connector $group $noun unavailable (HTTP ${r.status}).")
+ }
+ 
+ fn select_keys(v: std.json.Value,keep: [str],rename: [(str,str)]=[]) -> std.json.Value {
+@@ -134,7 +141,11 @@
+     match method {
+         "connectors.catalog"=>{
+             let path=if g.portal_token.is_empty() { "/catalog/public" } else { "/catalog" }
+-            let v=portal_call(g,"catalog",.Get,path)?
++            // A token the Portal refuses must not hide the catalog everybody may browse.
++            let v=match (try portal_call(g,"catalog",.Get,path)) {
++                .Ok(v)=>v.clone(),
++                .Err(e)=>if path=="/catalog" && e.code==4032 { portal_call(g,"catalog",.Get,"/catalog/public")? } else { fail e },
++            }
+             let rows=hermes.core.items_at(v,"connectors").map({ row=>select_keys(row,["slug","name","description","category"],[("logoUrl","logo_url")]) })
+             object([("connectors",hermes.core.list(move rows))])
+         },
+diff --git a/packages/dashboard/memory_page.blood b/packages/dashboard/memory_page.blood
+--- a/packages/dashboard/memory_page.blood
++++ b/packages/dashboard/memory_page.blood
+@@ -6,6 +6,7 @@
+ pub fn memory_page(r: Request, key: str) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { hermes.config.ConfigError } {
+     match key {
+         "GET /api/memory" => memory_status(r.home),
++        "GET /api/memory/tree" => memory_tree(r),
+         "PUT /api/memory/provider" => pick_memory(r)?,
+         "POST /api/memory/reset" => forget(r),
+         "GET /api/memory/pending" => waiting_notes(r.home),
+@@ -63,6 +64,75 @@
+     result(move o)
+ }
+ 
++/// One node of the memory tree the page draws: a branch, a saved entry, or
++/// a recent session, each with the children that hang from it.
++priv fn tree_node(id: str, kind: str, label: str, text: str, move children: Vec<std.json.Value>) -> std.json.Value {
++    let o = hermes.core.Obj.new()
++    o.text("id", id)
++    o.text("kind", kind)
++    o.text("label", label)
++    if !text.is_empty() { o.text("text", text) }
++    o.uint("count", children.len())
++    o.list("children", move children)
++    o.done()
++}
++
++/// The recent sessions native recall can reach, newest first. An absent or
++/// unreadable store leaves the branch empty rather than failing the tree.
++priv fn session_nodes(r: Request) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Clock } {
++    let out: Vec<std.json.Value> = []
++    let path = store_path(r.home, r.state_path)
++    if !hermes.ops.exists(path) { return out }
++    let db = bsqlite.Database.open(path) ?? return out
++    defer db.close()
++    let rows = db.query("""
++        SELECT id,title,source,started_at,message_count FROM sessions
++        WHERE hidden=0 AND archived=0 AND message_count>0
++          AND source NOT IN ('kanban','subagent','tool','oneshot')
++        ORDER BY coalesce(last_activity_at,started_at) DESC,id DESC LIMIT 20
++        """) ?? return out
++    for row in rows.rows {
++        let id = row.vals[0].as_str() ?? ""
++        if id.is_empty() { continue }
++        let title = (row.vals[1].as_str() ?? "").trim()
++        let o = hermes.core.Obj.new()
++        o.text("id", "session:$id")
++        o.text("kind", "session")
++        o.text("label", if title.is_empty() { id.clone() } else { hermes.store.take_chars(title, 80) })
++        o.text("source", row.vals[2].as_str() ?? "")
++        o.float("started_at", row.vals[3].as_f64() ?? 0.0)
++        o.int("message_count", row.vals[4].as_i64() ?? 0)
++        o.uint("count", 0)
++        o.list("children", [])
++        out.push(o.done())
++    }
++    out
++}
++
++/// The whole memory of this profile as one tree: the saved entries of both
++/// note files and the recent sessions recall searches, under the profile.
++priv fn memory_tree(r: Request) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
++    let branches: Vec<std.json.Value> = []
++    for (file, name) in NOTE_FILES {
++        let entries: Vec<std.json.Value> = []
++        let notes = live_notes(r.home, name)
++        for i in 0..notes.len() {
++            let first = notes[i].split("\n")[0].trim()
++            entries.push(tree_node("$name:$i", "entry", hermes.store.take_chars(first, 80), notes[i].clone(), []))
++        }
++        branches.push(tree_node(name, "branch", file, "", move entries))
++    }
++    branches.push(tree_node("sessions", "branch", "sessions", "", session_nodes(r)))
++    let profile = r.profile()
++    let settings = memory_section(r.home)
++    let o = hermes.core.Obj.new()
++    o.text("profile", profile)
++    o.flag("memory_enabled", hermes.core.flag_at(settings, "memory_enabled") ?? true)
++    o.flag("native_recall", hermes.core.flag_at(settings, "native_recall") ?? true)
++    o.put("root", tree_node("profile:$profile", "profile", profile, "", move branches))
++    result(move o)
++}
++
+ priv fn waiting_count(home: str) -> u64 needs { std.sys.Fs } {
+     let n: u64 = 0
+     for e in std.sys.Fs.list("$home/pending/memory") ?? [] { if e.name.ends_with(".json") { n += 1 } }
+diff --git a/packages/dashboard/routes.blood b/packages/dashboard/routes.blood
+--- a/packages/dashboard/routes.blood
++++ b/packages/dashboard/routes.blood
+@@ -245,6 +245,7 @@
+ POST /api/credentials/pool
+ DELETE /api/credentials/pool/{provider}/{index}
+ GET /api/memory
++GET /api/memory/tree
+ PUT /api/memory/provider
+ POST /api/memory/reset
+ POST /api/ops/doctor
+diff --git a/packages/dashboard/sessions.blood b/packages/dashboard/sessions.blood
+--- a/packages/dashboard/sessions.blood
++++ b/packages/dashboard/sessions.blood
+@@ -15,6 +15,7 @@
+         return error(503,"Session store is not initialized. Start this profile's gateway to initialize it.")
+     }
+     let db = bsqlite.Database.open(path) ?? return error(503,"Session store is unavailable")
++    db.set_busy_timeout(std.time.seconds(5))
+     defer db.close()
+     if key=="sidebar" {
+         let page=listing(r,mut db,"") ?? return error(500,"Session store is unavailable")
+diff --git a/packages/kanban/db.blood b/packages/kanban/db.blood
+--- a/packages/kanban/db.blood
++++ b/packages/kanban/db.blood
+@@ -36,8 +36,11 @@
+     errdefer bsqlite.Database.close(move db)
+     db.set_busy_timeout(std.time.millis(busy_ms))
+     let _ = db.exec("PRAGMA foreign_keys=ON")?
++    // Always ask for WAL, not only on a fresh board: a database left in
++    // DELETE mode makes every reader wait behind the writer. Best
++    // effort, so a filesystem that cannot do WAL still opens the board.
++    let _ = try db.exec("PRAGMA journal_mode=WAL")
+     if db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'")?.is_empty() {
+-        let _ = db.exec("PRAGMA journal_mode=WAL")?
+         write_txn(mut db,|mut tx: bsqlite.Database| { let _ = tx.exec(SCHEMA)? })?
+     }
+     move db
+diff --git a/packages/kanban/http.blood b/packages/kanban/http.blood
+--- a/packages/kanban/http.blood
++++ b/packages/kanban/http.blood
+@@ -401,6 +401,7 @@
+     let path="$root/projects.db"
+     if wanted.is_empty() || !(std.sys.Fs.exists(path) ?? false) { return .None }
+     let db=bsqlite.Database.open(path)?
++    db.set_busy_timeout(std.time.seconds(5))
+     defer bsqlite.Database.close(move db)
+     let found=rows(mut db,"""
+         SELECT p.id,p.name,coalesce(p.primary_path,'') AS primary_path FROM projects p JOIN project_agents a ON a.project_id=p.id
+diff --git a/packages/llm/credential_renew.blood b/packages/llm/credential_renew.blood
+--- a/packages/llm/credential_renew.blood
++++ b/packages/llm/credential_renew.blood
+@@ -74,3 +74,62 @@
+     }
+     hermes.core.Obj.done(move next)
+ }
++
++/// When a Nous token ends, in seconds since 1970, as its row says or as the token itself does. 0 when neither does.
++priv fn nous_token_end(row: std.json.Value, token: str, agent: bool) -> u64 {
++    let ends = std.num.max(epoch(row,"expires_at"),epoch(row,"expires_at_ms")/1000)
++    if agent { ends = std.num.max(ends,epoch(row,"agent_key_expires_at")) }
++    if ends > 0 || token == "" { return ends }
++    let parts = token.split(".")
++    if parts.len() != 3 { return 0 }
++    let .Ok(data) = try std.enc.base64_decode_vec(parts[1],.UrlNoPad) else { return 0 }
++    let claims = std.json.Value.parse(std.text.from_utf8_slice(data) ?? "") ?? .Null
++    hermes.core.uint_at(claims,"exp") ?? 0
++}
++
++/// Whether nothing a Nous row carries still works: every token it has is over, as far as its row or the token says.
++priv fn nous_ended(row: std.json.Value, now: u64) -> bool {
++    let access = hermes.core.text_or(row,"access_token","").trim()
++    let agent = hermes.core.text_or(row,"agent_key","").trim()
++    if access == "" && agent == "" { return true }
++    if access != "" {
++        let end = nous_token_end(row,access,false)
++        if end == 0 || end > now { return false }
++    }
++    if agent != "" {
++        let end = nous_token_end(row,agent,true)
++        if end == 0 || end > now { return false }
++    }
++    true
++}
++
++/// The saved Nous sign-in renewed when it is over or about to end, for a caller about to use it outside a turn:
++/// the connectors ask the Portal even when the conversation's model is another provider's, so the renewal a
++/// turn does for its own providers never fires for them. The same rows and flow as a turn's renewal, without
++/// the settings or the front a turn has: the client is the one the login was made with, kept on its row, and
++/// without it (or a refresh token) nothing is renewed and the caller answers as signed out. One that cannot
++/// be renewed stays as it is, as in a turn.
++pub fn renewed_nous_login(home: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, http.Client } {
++    let .Ok(auth) = try load_auth(home) else { return }
++    let state = hermes.core.at(hermes.core.at(auth,"providers") ?? .Null,"nous") ?? .Null
++    let rows: Vec<std.json.Value> = []
++    for row in live_rows(auth,"nous") { if hermes.core.text_or(row,"auth_type","") == "oauth" && hermes.core.text_or(row,"id","") != "" { rows.push(row.clone()) } }
++    if (try login_row(auth,"nous")) is .Ok(row) { rows.push(row.clone()) }
++    let done: Vec<str> = []
++    for row in rows {
++        let token = hermes.core.text_or(row,"refresh_token","").trim()
++        if token == "" || done.contains(token) || hermes.core.text_or(row,"last_status","") == "dead" { continue }
++        done.push(token)
++        let now_ms = std.sys.Clock.wall().ns.to_u64()/1_000_000
++        if !ends_soon("nous",row,now_ms) && !nous_ended(row,now_ms/1000) { continue }
++        let client_id = kept(row,state,"client_id")
++        if client_id.trim() == "" { continue }
++        let portal = first([clean_url(kept(row,state,"portal_base_url")),"https://portal.nousresearch.com"])
++        let flow = DeviceFlow { device_url:"", token_url:"$portal/api/oauth/token", client_id }
++        // Holds the lock over the request: a refresh token works once, and another process may be about to use it.
++        try { let _ = refresh_login(home,"nous",row,flow,true)? } catch {
++            hermes.core.ModelError { .. } => {},
++            std.sys.IoError { .. } => {},
++        }
++    }
++}
+diff --git a/packages/prompt/build.blood b/packages/prompt/build.blood
+--- a/packages/prompt/build.blood
++++ b/packages/prompt/build.blood
+@@ -57,6 +57,9 @@
+     /// `--pass-session-id`: the prompt names the session.
+     pub pass_session_id: bool = false
+     pub memory_enabled: bool = true
++    /// Earlier sessions are searched for each substantive message and what
++    /// they said rides the turn's note; `memory.native_recall` switches it off.
++    pub native_recall: bool = true
+     pub user_profile_enabled: bool = true
+ }
+ 
+diff --git a/packages/prompt/prefetch.blood b/packages/prompt/prefetch.blood
+--- a/packages/prompt/prefetch.blood
++++ b/packages/prompt/prefetch.blood
+@@ -4,7 +4,7 @@
+ // greeting, but a word starting with one ("note", "k8s") still has signal.
+ priv const TRIVIAL: str = r##"(?i)^(yes|no|ok|okay|sure|thanks|thank you|y|n|yep|nope|yeah|nah|hi|hey|hello|yo|sup|continue|go ahead|do it|proceed|got it|cool|nice|great|done|next|lgtm|k)[\s!?.:;,"'~‘’“”—–…()\[\]{}<>*&^%$#@!+=` ]*$"##
+ 
+-priv fn trivial_prompt(query: str) -> bool {
++pub fn trivial_prompt(query: str) -> bool {
+     let text = query.trim()
+     if text.is_empty() || text.starts_with("/") { return true }
+     let .Ok(rx) = (try regex.compile_pcre(TRIVIAL)) else { return false }
+diff --git a/packages/prompt/settings.blood b/packages/prompt/settings.blood
+--- a/packages/prompt/settings.blood
++++ b/packages/prompt/settings.blood
+@@ -4,6 +4,7 @@
+ /// (tool availability, environment hints, safe worker policy) afterwards.
+ pub fn Inputs.configure(mut i: Inputs) needs { hermes.core.Settings } {
+     i.memory_enabled = hermes.core.setting_flag("memory.memory_enabled", true)
++    i.native_recall = hermes.core.setting_flag("memory.native_recall", true)
+     i.memory_provider = hermes.core.setting_text("memory.provider", "")
+     i.write_approval = holds_writes(hermes.core.Settings.value("memory.write_approval") ?? .Null)
+     i.nudge_interval = hermes.core.setting_uint("memory.nudge_interval", 10)
+@@ -34,7 +35,7 @@
+ test "profile settings use upstream keys and defaults" {
+     let i = Inputs { home: "profile", cwd: "work", date: "" }
+     provide { hermes.core.Settings.None } { i.configure() }
+-    assert i.memory_enabled && i.user_profile_enabled
++    assert i.memory_enabled && i.native_recall && i.user_profile_enabled
+     assert i.task_completion && i.parallel_calls && i.environment.probe_enabled && i.bot_mode_protocol
+     assert i.memory_provider.is_empty() && !i.write_approval && !i.prefetch_spill_enabled && i.nudge_interval == 10
+     assert i.limits.memory == 2200 && i.limits.user == 1375
+@@ -42,6 +43,7 @@
+         ("memory.memory_char_limit", std.json.Value.from_u64(100)),
+         ("memory.provider", .Str("local-plugin")), ("memory.write_approval", .Bool(true)),
+         ("memory.nudge_interval", std.json.Value.from_u64(0)), ("memory.prefetch_spill_enabled", .Bool(true)),
++        ("memory.native_recall", .Bool(false)),
+         ("context_file_read_timeout", std.json.Value.from_f64(0.25)),
+         ("agent.coding_context", .Bool(false)),
+         ("gateway.platforms.telegram.extra.rich_messages", .Bool(true)),
+@@ -49,7 +51,7 @@
+     ]
+     provide { hermes.core.Settings.Of(values) } { i.configure() }
+     assert i.limits.memory == 100
+-    assert i.memory_provider == "local-plugin" && i.write_approval && i.prefetch_spill_enabled && i.nudge_interval == 0
++    assert i.memory_provider == "local-plugin" && i.write_approval && i.prefetch_spill_enabled && i.nudge_interval == 0 && !i.native_recall
+     assert i.files.timeout_ms == 250
+     assert i.workspace.mode == "false"
+     assert !i.rich_messages
+diff --git a/packages/rpc/connectors.blood b/packages/rpc/connectors.blood
+--- a/packages/rpc/connectors.blood
++++ b/packages/rpc/connectors.blood
+@@ -11,28 +11,62 @@
+     match r { .Ok(v) => .Done { result: v.clone() }, .Err(e) => connector_refusal(e.code, e.reason, e.message) }
+ }
+ 
+-/// The saved Nous sign-in of this profile: its access token and portal, empty when signed out.
+-/// Read at call time, so signing in from the providers screen opens the connectors at once.
+-priv fn nous_login(home: str) -> (str, str) needs { std.sys.Fs } {
++/// When a Nous token ends, in seconds since 1970, as its row says or as the token itself does. 0 when neither does.
++/// The dashboard's `token_end`, with the agent key's own end beside the access token's.
++priv fn nous_token_end(row: std.json.Value, token: str, agent: bool) -> i64 {
++    let ends: i64 = 0
++    for name in if agent { ["expires_at", "agent_key_expires_at"].to_vec() } else { ["expires_at"].to_vec() } {
++        if hermes.core.text_at(row, name) is .Some(at) {
++            if (try std.time.parse_rfc3339(at)) is .Ok(t) { ends = std.num.max(ends, t.ns / 1_000_000_000) }
++        }
++        if hermes.core.uint_at(row, name) is .Some(secs) { ends = std.num.max(ends, secs.to_i64()) }
++    }
++    if hermes.core.uint_at(row, "expires_at_ms") is .Some(ms) { ends = std.num.max(ends, (ms / 1000).to_i64()) }
++    if ends > 0 || token.is_empty() { return ends }
++    let parts = token.split(".")
++    if parts.len() != 3 { return 0 }
++    let bytes = std.enc.base64_decode_vec(parts[1], .UrlNoPad) ?? return 0
++    let claims = std.json.Value.parse_bytes(bytes) ?? return 0
++    (hermes.core.uint_at(claims, "exp") ?? 0).to_i64()
++}
++
++/// The saved Nous sign-in of this profile: a token that still works and its portal, empty when signed out
++/// or when every saved token is over. Read at call time, so signing in from the providers screen opens the
++/// connectors at once. Chosen as the dashboard chooses the login in use: the pool first, dead rows and API
++/// keys skipped, a token whose end has passed passed over, the agent key standing in for an access token
++/// that is gone or over, and the provider's own entry last.
++priv fn nous_login(home: str) -> (str, str) needs { std.sys.Fs, std.sys.Clock } {
+     let auth = hermes.llm.load_auth(home) ?? .Null
+     let own = hermes.core.at(hermes.core.at(auth, "providers") ?? .Null, "nous") ?? .Null
+     let tokens = hermes.core.at(own, "tokens") ?? own.clone()
+-    let token = hermes.core.text_or(tokens, "access_token", "").trim().clone()
+     let portal = hermes.core.text_or(tokens, "portal_base_url", hermes.core.text_or(own, "portal_base_url", "")).trim().clone()
+-    if !token.is_empty() { return (token, portal) }
++    // What could be sent, in the order it is tried: the token, when it ends, and the portal it belongs to.
++    let choices: Vec<(str, i64, str)> = []
+     for row in hermes.core.items_at(hermes.core.at(auth, "credential_pool") ?? .Null, "nous") {
+-        if hermes.core.text_or(row, "last_status", "") == "dead" { continue }
+-        let kept = hermes.core.text_or(row, "access_token", "").trim().clone()
+-        if !kept.is_empty() {
+-            return (kept, hermes.core.text_or(row, "portal_base_url", portal.clone()).trim().clone())
+-        }
+-    }
+-    ("", portal)
++        if hermes.core.text_or(row, "last_status", "") == "dead" || hermes.core.text_or(row, "auth_type", "") == "api_key" { continue }
++        let at = hermes.core.text_or(row, "portal_base_url", portal.clone()).trim().clone()
++        let access = hermes.core.text_or(row, "access_token", "").trim().clone()
++        choices.push((access.clone(), nous_token_end(row, access, false), at.clone()))
++        let agent = hermes.core.text_or(row, "agent_key", "").trim().clone()
++        choices.push((agent.clone(), nous_token_end(row, agent, true), at))
++    }
++    let access = hermes.core.text_or(tokens, "access_token", "").trim().clone()
++    choices.push((access.clone(), std.num.max(nous_token_end(tokens, access, false), nous_token_end(own, access, false)), portal.clone()))
++    let agent = hermes.core.text_or(own, "agent_key", hermes.core.text_or(tokens, "agent_key", "")).trim().clone()
++    choices.push((agent.clone(), std.num.max(nous_token_end(own, agent, true), nous_token_end(tokens, agent, true)), portal.clone()))
++    let now = std.sys.Clock.wall().ns / 1_000_000_000
++    for (token, end, at) in choices {
++        if !token.is_empty() && (end == 0 || end > now) { return (token.clone(), at.clone()) }
++    }
++    // Nothing live: the portal of the sign-in there was, so the public catalog still asks the right place.
++    let kept_portal = portal.clone()
++    for (_, _, at) in choices { if kept_portal.is_empty() && !at.is_empty() { kept_portal = at.clone() } }
++    ("", kept_portal)
+ }
+ 
+ /// The connector gateway of this profile, wired from its environment and saved Nous sign-in.
+ /// The site is built once at startup, often before anyone signs in, so this is settled per call.
+-priv fn wired_gateway(s: GroupSite) -> hermes.connectors.Gateway needs { std.sys.Fs } {
++priv fn wired_gateway(s: GroupSite) -> hermes.connectors.Gateway needs { std.sys.Fs, std.sys.Clock } {
+     let g = s.gateway.clone()
+     let (token, portal) = nous_login(s.home)
+     if g.portal.is_empty() {
+@@ -102,9 +136,12 @@
+ priv fn connector_method(h: Host, s: GroupSite, method: str, params: std.json.Value) -> hermes.core.MethodReply
+     needs {
+         hermes.connectors.Cards, hermes.connectors.Accounts, hermes.connectors.GatewayMemory
+-        http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random
++        http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process
+     }
+ {
++    // The Portal is asked even when the conversation's model is another provider's, so a Nous sign-in
++    // that is over is renewed here: a turn only renews the logins of the providers it is about to use.
++    hermes.llm.renewed_nous_login(s.home)
+     let p = s.connectors.clone()
+     p.home = s.home.clone()
+     p.name = s.profile.clone()
+diff --git a/packages/store/journal.blood b/packages/store/journal.blood
+--- a/packages/store/journal.blood
++++ b/packages/store/journal.blood
+@@ -84,11 +84,20 @@
+         store.with(|mut db: bsqlite.Database| -> Result<Vec<hermes.core.Message>,hermes.core.JournalError> {
+             let out: Vec<hermes.core.Message> = []
+             let chain = match (try conversation_chain(mut db, session_id)) { .Ok(c) => c, .Err(_) => [session_id.clone()].to_vec() }
++            // One missing or unreadable segment must not blank the whole
++            // history: show every segment that reads, and fail only when
++            // no segment could be read at all.
++            let read_any = false
+             for segment in chain {
+                 let found: Option<TranscriptPage> = try read_transcript(mut db, segment, TranscriptRead { limit: 100000, include_lineage: false })
+-                let .Some(page) = found else { return .Err(hermes.core.JournalError { message: "The saved conversation could not be read." }) }
+-                for stored in page.messages { out.push(stored.message.clone()) }
++                if found is .Some(page) {
++                    read_any = true
++                    for stored in page.messages { out.push(stored.message.clone()) }
++                } else {
++                    std.sys.Stdio.eprintln("Skipping unreadable conversation segment $segment; showing the rest of the saved conversation.")
++                }
+             }
++            if !read_any { return .Err(hermes.core.JournalError { message: "The saved conversation could not be read." }) }
+             .Ok(out)
+         })?
+     }
+@@ -275,5 +284,11 @@
+ }
+ 
+ priv fn close_store(move store: std.sync.Mutex<bsqlite.Database>) needs { std.sys.Fs } {
+-    bsqlite.Database.close(std.sync.Mutex.into_inner(move store))
++    let db = std.sync.Mutex.into_inner(move store)
++    // Fold the WAL back into the main file before closing, so the next
++    // opener (or a copy of the file alone) sees every committed message.
++    // Best effort: a reader still holding the WAL leaves it in place and
++    // close proceeds as before.
++    let _ = try db.query("PRAGMA wal_checkpoint(TRUNCATE)")
++    bsqlite.Database.close(move db)
+ }
+diff --git a/packages/store/lineage.blood b/packages/store/lineage.blood
+--- a/packages/store/lineage.blood
++++ b/packages/store/lineage.blood
+@@ -65,6 +65,30 @@
+     best ?? id.clone()
+ }
+ 
++/// Whether this segment or the live line below it holds any message. The
++/// walk follows the same newest non-fork child conversation_chain prefers,
++/// so an empty segment on the way to real history still counts as holding it.
++priv fn subtree_has_messages(mut db: bsqlite.Database, id: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
++    let current = id.clone()
++    let seen = Set.new<str>()
++    for _ in 0..32 {
++        if current.is_empty() || !seen.insert(current.clone()) { break }
++        let key = bsqlite.OwnedVal.text(current)
++        if !db.query_params("SELECT 1 FROM messages WHERE session_id=? LIMIT 1", [key.clone()])?.is_empty() { return true }
++        let children = db.query_params("""
++            SELECT id,model_config FROM sessions WHERE parent_session_id=? AND coalesce(source,'')<>'tool'
++            ORDER BY started_at DESC,id DESC
++            """, [key])?
++        let next = ""
++        for child in children.rows {
++            if !forked(child.vals[1]) { next = child.vals[0].as_str() ?? ""; break }
++        }
++        if next.is_empty() { break }
++        current = next
++    }
++    false
++}
++
+ /// The whole conversation, root to live tip, across every segment edge that is
+ /// not a fork. Display and model reads use this: a segment alone is not the chat.
+ pub fn conversation_chain(mut db: bsqlite.Database, id: str) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+@@ -89,10 +113,20 @@
+             SELECT id,model_config FROM sessions WHERE parent_session_id=? AND coalesce(source,'')<>'tool'
+             ORDER BY started_at DESC,id DESC
+             """, [bsqlite.OwnedVal.text(root)])?
++        // A merely newest empty child (a continuation that never got a
++        // turn) must not shadow the sibling line that holds the history:
++        // prefer the newest child whose line holds messages, and fall
++        // back to the newest child only when none of them does.
+         let next = ""
++        let fallback = ""
+         for child in children.rows {
+-            if !forked(child.vals[1]) { next = child.vals[0].as_str() ?? ""; break }
++            if forked(child.vals[1]) { continue }
++            let candidate = child.vals[0].as_str() ?? ""
++            if candidate.is_empty() { continue }
++            if fallback.is_empty() { fallback = candidate.clone() }
++            if subtree_has_messages(mut db, candidate.clone())? { next = candidate; break }
+         }
++        if next.is_empty() { next = fallback }
+         if next.is_empty() { break }
+         root = next
+     }
+diff --git a/packages/store/pages.blood b/packages/store/pages.blood
+--- a/packages/store/pages.blood
++++ b/packages/store/pages.blood
+@@ -115,7 +115,9 @@
+                     timestamp:real(item.vals[2]),durable_id:item.vals[3].as_i64() ?? 0,message:message.clone() })
+             }
+         }
+-        if page.more && reverse { page.cursor=.Some(backward_cursor(page.messages[0],request.mode,ids[0])) }
++        // Every row on the page may have been skipped as undecodable;
++        // then there is no first message to anchor a cursor on.
++        if page.more && reverse && !page.messages.is_empty() { page.cursor=.Some(backward_cursor(page.messages[0],request.mode,ids[0])) }
+         page
+     })?
+ }
+diff --git a/packages/store/path.blood b/packages/store/path.blood
+--- a/packages/store/path.blood
++++ b/packages/store/path.blood
+@@ -19,6 +19,47 @@
+     }
+ }
+ 
++@derive(Copy)
++priv enum Probe { Usable, Unusable, Unknown }
++
++/// Only a definitive verdict may move a home to state.blood.db: a foreign or
++/// unreadable header, an unsupported feature, or a database that is plainly
++/// not a Hermes store. A busy or IO failure says nothing about the file, so
++/// it must never flip the choice; open() surfaces that error on state.db
++/// itself instead of silently starting a second, empty history elsewhere.
++priv fn probe(path: str) -> Probe needs { std.sys.Fs } {
++    let usable = compatible(path) catch {
++        bsqlite.Error.Unsupported | bsqlite.Error.InvalidHeader |
++        bsqlite.Error.Corrupt | bsqlite.Error.Truncated => return .Unusable,
++        _ => return .Unknown,
++    }
++    if usable { .Usable } else { .Unusable }
++}
++
++/// Messages in a private snapshot, like compatible(): opening the original
++/// read-only could still take locks or recover its WAL, and this count only
++/// decides between two files that already split a home's history. -1 when
++/// the file cannot be counted at all; a zeroed or schema-less file holds 0.
++priv fn snapshot_message_count(path: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error, std.sys.IoError } {
++    let image = std.sys.Fs.read(path)?
++    let zeroed=true
++    for i in 0..std.num.min(image.len(),100) { if image[i]!=0 { zeroed=false; break } }
++    if zeroed { return 0 }
++    let wal = if std.sys.Fs.exists("$path-wal")? { std.sys.Fs.read("$path-wal")? } else { [] }
++    provide { std.sys.MemFs } {
++        std.sys.Fs.write("/probe", image)?
++        if !wal.is_empty() { std.sys.Fs.write("/probe-wal", wal)? }
++        let db = bsqlite.Database.open_rw("/probe")?
++        defer bsqlite.Database.close(move db)
++        if db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='messages'")?.is_empty() { 0 }
++        else { db.query("SELECT count(*) FROM messages")?.rows[0].vals[0].as_i64() ?? -1 }
++    }
++}
++
++priv fn message_count(path: str) -> i64 needs { std.sys.Fs } {
++    snapshot_message_count(path) catch { _ => -1 }
++}
++
+ /// True once per home. The marker is an empty directory, because creating one is atomic.
+ /// A home that cannot be written keeps the notice.
+ priv fn first_notice(home: str) -> bool needs { std.sys.Fs } {
+@@ -29,9 +70,48 @@
+ }
+ 
+ /// Call once when opening a profile. Pass the selected path to every service.
++///
++/// The choice is sticky, because flipping between two files splits one
++/// history into two half-histories that each look like data loss:
++/// - Neither file: state.db, the original name, is created fresh.
++/// - Only state.blood.db: it was chosen before, so it stays chosen.
++/// - Only state.db: it stays unless the probe definitively rejects it
++///   (see probe); a transient failure never creates state.blood.db.
++/// - Both files: an earlier flip already split the history. The file
++///   holding more messages wins (the readable one if only one counts,
++///   state.db on a tie or when neither counts), and an atomic marker
++///   directory records that decision so later deletions or pruning in
++///   the winner cannot flip the home back to the frozen loser. The
++///   marker is honoured only while its file still exists, so removing
++///   the winner by hand falls back to the survivor instead of
++///   recreating an empty winner. The loser is left untouched for
++///   export/import; nothing is merged or deleted here.
+ pub fn choose_path(home: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+-    let path = std.path.join(home, "state.db")
+-    if !(std.sys.Fs.exists(path) ?? true) || (compatible(path) ?? false) { return path }
+-    if first_notice(home) { std.sys.Stdio.eprintln("Hermes cannot open state.db with Blood. Using state.blood.db instead. Transfer conversations with hermes sessions export and import.") }
+-    std.path.join(home, "state.blood.db")
++    let state = std.path.join(home, "state.db")
++    let blood = std.path.join(home, "state.blood.db")
++    // An exists() failure is unknown, not absence: assume state.db is
++    // there and state.blood.db is not, which is the no-flip default.
++    let has_state = std.sys.Fs.exists(state) ?? true
++    let has_blood = std.sys.Fs.exists(blood) ?? false
++    if !has_blood {
++        if !has_state || !(probe(state) is .Unusable) { return state }
++        if first_notice(home) { std.sys.Stdio.eprintln("Hermes cannot open state.db with Blood. Using state.blood.db instead. Transfer conversations with hermes sessions export and import.") }
++        return blood
++    }
++    if !has_state { return blood }
++    let state_marker = std.sys.Fs.exists(std.path.join(home, ".state-db-chosen")) ?? false
++    let blood_marker = std.sys.Fs.exists(std.path.join(home, ".state-blood-db-chosen")) ?? false
++    if blood_marker && !state_marker { return blood }
++    if state_marker && !blood_marker { return state }
++    let state_count = message_count(state)
++    let blood_count = message_count(blood)
++    let pick_blood = blood_count > state_count
++    let chosen = if pick_blood { blood.clone() } else { state.clone() }
++    let marker = std.path.join(home, if pick_blood { ".state-blood-db-chosen" } else { ".state-db-chosen" })
++    if (try std.sys.Fs.create_dir(marker)) is .Ok(_) {
++        let state_label = if state_count < 0 { "unreadable" } else { "$state_count messages" }
++        let blood_label = if blood_count < 0 { "unreadable" } else { "$blood_count messages" }
++        std.sys.Stdio.eprintln("Both state.db ($state_label) and state.blood.db ($blood_label) exist in $home; using $chosen from now on. The other file is left untouched; transfer its conversations with hermes sessions export and import.")
++    }
++    chosen
+ }
+diff --git a/packages/store/search.blood b/packages/store/search.blood
+--- a/packages/store/search.blood
++++ b/packages/store/search.blood
+@@ -137,6 +137,35 @@
+     words
+ }
+ 
++/// Words that carry no memory of their own, English and Arabic alike; a
++/// search for them finds every session and so none in particular.
++priv const RECALL_STOP: str = "the and for are but not you all any can had her was one our out has have been were they this that with from will would there their what when where which while about after before should could into than then them these those being because through during each other some such only over under again once here your yours himself herself itself theirs ours does did done doing having please thanks thank hello want need just know think make take come look also very more most much many how why who whom whose shall may might must upon per via etc yes yeah okay sure well right really actually basically literally gonna wanna gotta هذا هذه ذلك تلك الذي التي الذين اللواتي على إلى أن إن كان كانت يكون تكون ليس ليست عند لدى بين غير كل أيضا بعد قبل عندما حيث كيف لماذا ماذا متى أين هل لقد سوف ثم لكن حتى إذا لو لكي شنو شلون ليش وين هسه هسة يعني أريد اريد عندي عندك أكو اكو ماكو هاي اللي ويه ويا كلش شكرا مرحبا سلام عليكم"
++
++/// The words of a message worth searching old sessions for: the longest few
++/// that are not stopwords, any of which may match. Nothing when the message
++/// holds no such word, so the caller can skip the search outright.
++pub fn recall_query(text: str) -> str {
++    let terms: Vec<str> = []
++    for unit in units(text) {
++        for word in unit.replace("\"", "").replace("*", "").split_whitespace() {
++            let term = word.replace("؟", "").replace("،", "").replace("؛", "").replace("ـ", "")
++            if std.text.char_count(term) < 3 || operator(term) { continue }
++            let lower = std.text.ascii_lower_str(term)
++            if RECALL_STOP.split(" ").contains(lower) { continue }
++            if !terms.any({ t => std.text.ascii_lower_str(t) == lower }) { terms.push(term.clone()) }
++        }
++    }
++    let picked: Vec<str> = []
++    while picked.len() < 6 && !terms.is_empty() {
++        let best = 0
++        for i in 1..terms.len() {
++            if std.text.char_count(terms[i]) > std.text.char_count(terms[best]) { best = i }
++        }
++        picked.push(terms.try_remove(best) ?? "")
++    }
++    std.text.join(picked, " OR ")
++}
++
+ priv fn excerpt(fields: [str], terms: [str]) -> str {
+     for s in fields {
+         let lower = std.text.ascii_lower_str(s)
