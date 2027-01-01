@@ -15,6 +15,22 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(n)
         print(body[:1000].decode("utf-8", "replace"), flush=True)
+        # Simulate Dolphin/dphn: reasoning on (or a generic medium effort)
+        # is refused as malformed; thinking disabled is accepted.
+        try:
+            req = json.loads(body)
+        except Exception:
+            req = {}
+        thinking = (req.get("thinking") or {}).get("type")
+        if thinking == "enabled" or req.get("reasoning_effort") in ("medium", "low", "minimal"):
+            b = json.dumps({"error": {"message": "backend returned HTTP 400", "type": "malformed"}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+            return
+        print("DOLPHIN-ACCEPT thinking=%s effort=%s" % (thinking, req.get("reasoning_effort")), flush=True)
         if b'"stream":true' in body or b'"stream": true' in body:
             chunks = [
                 {"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "mock-model",
