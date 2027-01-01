@@ -15,6 +15,7 @@ import socket
 import struct
 import sys
 import time
+import urllib.request
 
 HOST, PORT = "127.0.0.1", 9129
 
@@ -28,15 +29,25 @@ def cookie_header(path):
     return "; ".join(pairs)
 
 
+def mint_ticket(cookie):
+    req = urllib.request.Request(
+        "http://%s:%d/api/auth/ws-ticket" % (HOST, PORT), data=b"{}",
+        headers={"Cookie": cookie, "Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.load(resp)["ticket"]
+
+
 class Ws:
     def __init__(self, cookie):
+        ticket = mint_ticket(cookie)
         self.sock = socket.create_connection((HOST, PORT), timeout=30)
         key = base64.b64encode(os.urandom(16)).decode()
         req = (
             "GET /api/ws HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\n"
             "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
-            "Sec-WebSocket-Version: 13\r\nCookie: %s\r\n\r\n"
-            % (HOST, PORT, key, cookie)
+            "Sec-WebSocket-Version: 13\r\nCookie: %s\r\n"
+            "Sec-WebSocket-Protocol: hermes-gateway-v1, hermes-gateway-ticket.%s\r\n\r\n"
+            % (HOST, PORT, key, cookie, ticket)
         )
         self.sock.sendall(req.encode())
         buf = b""
