@@ -3,13 +3,13 @@ on: workflow_dispatch
 permissions:
   contents: write
 env:
-  UPSTREAM_REF: 65419c673b01d4d81e8b763679fa9e329069bd36
+  UPSTREAM_REF: 339fe7935b2818a67ace6ce492c55117b33cb25f
   BLOOD_CPU: generic
-  BLOOD_JOBS: "2"
+  BLOOD_JOBS: "3"
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -33,7 +33,7 @@ jobs:
           echo "NDK=$ANDROID_NDK_HOME"
           cd src
           start=$(date +%s)
-          (while true; do sleep 300; echo "PROGRESS $(date -u +%H:%M:%S) cache=$(du -sh ~/.cache/blood 2>/dev/null | cut -f1)"; free -h | head -2; ps -o pid,etime,%cpu,rss,comm -C blood,clang,ld.lld 2>/dev/null | head -20; done) & MON=$!; timeout 3000 /usr/bin/time -v "$BLOOD" build --release --opt 2 --lto off --target android-arm64 hermes.main -o ../hermes-blood-android-arm64 > ../build-android.log 2>&1 || { tail -100 ../build-android.log; exit 1; }
+          (while true; do sleep 300; echo "PROGRESS $(date -u +%H:%M:%S) cache=$(du -sh ~/.cache/blood 2>/dev/null | cut -f1)"; free -h | head -2; ps -o pid,etime,%cpu,rss,comm -C blood,clang,ld.lld 2>/dev/null | head -20; done) & MON=$!; timeout 10000 /usr/bin/time -v "$BLOOD" build --release --opt 2 --lto off --target android-arm64 hermes.main -o ../hermes-blood-android-arm64 > ../build-android.log 2>&1 || { tail -100 ../build-android.log; exit 1; }
           kill $MON 2>/dev/null || true
           end=$(date +%s)
           echo "build_seconds=$((end-start))" | tee ../android-metrics.txt
@@ -72,7 +72,7 @@ jobs:
           retention-days: 7
   mock:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -94,7 +94,7 @@ jobs:
           set -o pipefail
           cd src
           start=$(date +%s)
-          timeout 2400 /usr/bin/time -v "$BLOOD" build --dev --opt 0 --lto off hermes.main -o ../hermes-x86 > ../build-x86.log 2>&1 || { tail -100 ../build-x86.log; exit 1; }
+          timeout 8000 /usr/bin/time -v "$BLOOD" build --dev --opt 0 --lto off hermes.main -o ../hermes-x86 > ../build-x86.log 2>&1 || { tail -100 ../build-x86.log; exit 1; }
           end=$(date +%s)
           cd ..
           echo "x86_dev_build_seconds=$((end-start))" | tee mock-metrics.txt
