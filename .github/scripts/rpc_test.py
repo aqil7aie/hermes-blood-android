@@ -23,6 +23,8 @@ HOST, PORT = "127.0.0.1", 9129
 def cookie_header(path):
     pairs = []
     for line in open(path):
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_"):]
         parts = line.rstrip("\n").split("\t")
         if len(parts) >= 7 and not line.startswith("#"):
             pairs.append(parts[5] + "=" + parts[6])
