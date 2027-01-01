@@ -1,0 +1,90 @@
+diff --git a/packages/llm/chat.blood b/packages/llm/chat.blood
+index 5fece1f..948c4c7 100644
+--- a/packages/llm/chat.blood
++++ b/packages/llm/chat.blood
+@@ -97,6 +97,7 @@ pub fn send_chat(route: Route, habits: std.sync.Mutex<Habits>, wanted: hermes.co
+     // A request to llama-server that does not stream cannot be cancelled.
+     let must_stream = route.provider == "llamacpp"
+     let notices: Vec<str> = []
++    let tried_plain = false
+     loop {
+         let has_usage = !knows(habits, route, req.model, "usage")
+         let is_stream = must_stream || !knows(habits, route, req.model, "stream")
+@@ -117,6 +118,15 @@ pub fn send_chat(route: Route, habits: std.sync.Mutex<Habits>, wanted: hermes.co
+             learn(habits, route, req.model, "usage")
+             continue
+         }
++        // A strict gateway refusing the request as malformed (Dolphin/dphn
++        // answers a bare HTTP 400) gets one plainer retry: thinking off and
++        // no usage block, instead of a dead turn.
++        if !tried_plain && (e.status == 400 || e.status == 422) && req.effort != .Some("none") {
++            tried_plain = true
++            req.effort = .Some("none")
++            learn(habits, route, req.model, "usage")
++            continue
++        }
+         if !is_stream || must_stream { fail e }
+         if e.message == EMPTY_FRAME || refuses_stream(e) {
+             learn(habits, route, req.model, "stream")
+diff --git a/packages/llm/chat_quirks.blood b/packages/llm/chat_quirks.blood
+index 18b5783..22df7b2 100644
+--- a/packages/llm/chat_quirks.blood
++++ b/packages/llm/chat_quirks.blood
+@@ -96,6 +96,18 @@ priv fn is_ollama(base_url: str) -> bool {
+ }
+ 
+ priv fn put_custom(mut o: hermes.core.Obj, route: Route, model: str, effort: Option<str>) {
++    // DeepSeek behind a custom gateway (Dolphin/dphn) speaks the native
++    // form: a thinking toggle, and only high/max effort. The generic
++    // reasoning_effort: medium is refused there as malformed.
++    if model.contains("deepseek") {
++        let e = effort ?? "none"
++        if e == "none" { o.put("thinking", toggle("disabled")) }
++        else {
++            o.put("thinking", toggle("enabled"))
++            o.text("reasoning_effort", if e == "max" || e == "xhigh" || e == "ultra" { "max" } else { "high" })
++        }
++        return
++    }
+     let e = effort ?? "medium"
+     if e == "none" {
+         let always = model == "minimax-m4" || model == "minimax-m3.1-flash"
+diff --git a/packages/rpc/models.blood b/packages/rpc/models.blood
+index c981f62..cf6da53 100644
+--- a/packages/rpc/models.blood
++++ b/packages/rpc/models.blood
+@@ -15,10 +15,8 @@ pub layer ModelMethods(h: Host, home: str, env: std.sys.EnvMap): hermes.core.Hos
+ {
+     fn call(method: str, params: std.json.Value) -> hermes.core.MethodReply {
+         if method != "model.options" { return hermes.core.HostMethods.call(method, params) }
+-        if hermes.core.flag_at(params, "picker_usage") == .Some(true) {
+-            let why = not_ported("model.options with picker_usage")
+-            return .Refused { code: why.code, message: why.message, data: why.data }
+-        }
++        // picker_usage only asks for extra usage figures beside each
++        // row; the inventory itself is the same, so answer it.
+         let chosen = hermes.llm.configured_model()
+         if h.card(session_id_of(params)) is .Some(card) {
+             if !card.model.is_empty() { chosen.model = card.model.clone() }
+@@ -425,10 +423,20 @@ priv fn abilities(r: ModelRow, model: str, registry: std.json.Value) -> std.json
+     if reasons {
+         if (r.slug == "openai-api" || r.slug == "openai-codex") && bare_id(model) == "gpt-6.3-astra" { o.flag("persistent_reasoning", true) }
+         if hermes.llm.route_efforts(r.slug, r.url, model) is .Some(levels) { o.put("reasoning_efforts", words(levels)) }
++        else if r.own || r.slug == "custom" {
++            // A hand-configured endpoint still gets the thinking switch in
++            // the remote picker, off included.
++            o.put("reasoning_efforts", words(["none", "low", "medium", "high", "max"].to_vec()))
++            o.flag("can_disable_reasoning", true)
++        }
+         match hermes.core.at(hermes.core.Settings.value("agent.reasoning_overrides") ?? .Null, model) {
+             .Some(.Str(level)) => o.text("configured_effort", level),
+             .Some(.Bool(false)) => o.text("configured_effort", "none"),
+-            _ => (),
++            _ => match hermes.core.Settings.value("agent.reasoning_effort") {
++                .Some(.Str(level)) => o.text("configured_effort", level),
++                .Some(.Bool(false)) => o.text("configured_effort", "none"),
++                _ => (),
++            },
+         }
+     }
+     hermes.core.Obj.done(move o)
