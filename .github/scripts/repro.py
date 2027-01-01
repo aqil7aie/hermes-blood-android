@@ -63,6 +63,25 @@ for order in ("latest", "oldest"):
              "total=%s reset=%s next=%s" % (p.get("total"), p.get("reset"), p.get("next_cursor")))
     except Exception as e:
         print("rpc-transcript-" + order, "ERROR", e, flush=True)
+for label, params in (
+        ("cursor-empty", {"session_id": sid, "order": "latest", "limit": 100, "cursor": ""}),
+        ("cursor-null", {"session_id": sid, "order": "latest", "limit": 100, "cursor": None}),
+        ("limit-1000", {"session_id": sid, "order": "latest", "limit": 1000}),
+        ("limit-0", {"session_id": sid, "order": "latest", "limit": 0}),
+        ("profile-default", {"session_id": sid, "order": "latest", "limit": 100, "profile": "default"}),
+        ("inline-images", {"session_id": sid, "order": "latest", "limit": 100, "inline_images": True}),
+        ("history-profile", None),
+):
+    try:
+        if params is None:
+            p = ws.call("session.history", {"session_id": sid, "profile": "default"})
+            show("rpc-" + label, p.get("messages") or [], "count=%s" % p.get("count"))
+        else:
+            p = ws.call("session.transcript", params)
+            show("rpc-transcript-" + label, p.get("rows") or [],
+                 "total=%s reset=%s" % (p.get("total"), p.get("reset")))
+    except Exception as e:
+        print("rpc-transcript-" + label, "ERROR", e, flush=True)
 try:
     snap = ws.call("session.resume", {"session_id": sid, "defer_history": True})
     show("rpc-resume-defer", snap.get("messages") or [],
