@@ -49,7 +49,7 @@ jobs:
           echo $! > mock.pid
           sleep 1
           rss() { awk '/VmRSS/{print $2}' /proc/$1/status 2>/dev/null || echo 0; }
-          HERMES_HOME=/tmp/home timeout 40 "$HERMES" gateway run > gateway.log 2>&1 &
+          HERMES_HOME=/tmp/home WEBHOOK_ENABLED=true WEBHOOK_PORT=8644 timeout 60 "$HERMES" gateway run > gateway.log 2>&1 &
           GW=$!
           sleep 8
           echo "gateway_idle_rss_kb=$(rss $GW) alive=$(kill -0 $GW 2>/dev/null && echo yes || echo no)"
@@ -67,6 +67,14 @@ jobs:
           echo "skill_peak_combined_rss_kb=$peak"
           sleep 3
           echo "gateway_after_skill_rss_kb=$(rss $GW)"
+          HERMES_HOME=/tmp/home timeout 30 "$HERMES" dashboard --no-open --port 9121 > dashboard.log 2>&1 &
+          DB=$!
+          sleep 6
+          echo "dashboard_idle_rss_kb=$(rss $DB) alive=$(kill -0 $DB 2>/dev/null && echo yes || echo no)"
+          curl -s -o /dev/null -w "dashboard_http=%{http_code}\n" http://127.0.0.1:9121/ || true
+          echo "dashboard_after_http_rss_kb=$(rss $DB)"
+          head -20 dashboard.log
+          kill $DB 2>/dev/null || true
           kill $GW 2>/dev/null || true
           kill $(cat mock.pid) 2>/dev/null || true
           sleep 2
