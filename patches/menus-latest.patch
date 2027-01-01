@@ -1,3 +1,54 @@
+diff --git a/packages/dashboard/manage.blood b/packages/dashboard/manage.blood
+index 094d22b..60c0777 100644
+--- a/packages/dashboard/manage.blood
++++ b/packages/dashboard/manage.blood
+@@ -70,6 +70,34 @@ pub fn manage(r: Request, key: str) -> Reply needs { std.sys.Fs, std.sys.Env, st
+             o.list("hooks",move rows)
+         },
+         "GET /api/logs" => return logs(r)?,
++        "GET /api/profiles/projects/tree" => {
++            // The sidebar tree the remote asks for: the projects of this
++            // profile, each as a node. Sessions are not grouped here.
++            let agent = hermes.social.agent_of(home)
++            let db = try hermes.social.open_projects(home)
++            let rows: Vec<std.json.Value> = []
++            let active: Option<str> = .None
++            if db is .Ok(mut store) {
++                for p in (try hermes.social.projects_of(mut store, agent)) ?? [] {
++                    let node = hermes.core.Obj.new()
++                    node.text("id", p.id)
++                    node.text("label", p.name)
++                    if p.primary.is_empty() { node.null("path") } else { node.text("path", p.primary) }
++                    node.list("folders", if p.primary.is_empty() { [] } else { [.Str(p.primary.clone())] })
++                    node.uint("sessionCount", 0)
++                    node.list("repos", [])
++                    node.list("previewSessions", [])
++                    node.list("sessionIds", [])
++                    rows.push(node.done())
++                }
++                active = (try hermes.social.active_project(mut store, agent)) ?? .None
++                bsqlite.Database.close(move store)
++            }
++            o.list("projects", move rows)
++            if active is .Some(id) { o.text("active_id", id) } else { o.null("active_id") }
++            o.list("scoped_session_ids", [])
++            o.list("errors", [])
++        },
+         _ => return pending(),
+     }
+     result(move o)
+diff --git a/packages/dashboard/package.blood b/packages/dashboard/package.blood
+index 52618f4..0d7cafb 100644
+--- a/packages/dashboard/package.blood
++++ b/packages/dashboard/package.blood
+@@ -25,6 +25,7 @@ Package {
+         Dep { name: "regex", source: .Blood }
+         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+         Dep { name: "hermes.platforms.whatsapp", caps: [.Fs, .Env, .Clock, .Random, .Net, .Process, .Scheduler] }
++        Dep { name: "hermes.social", caps: [.Env, .Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+         Dep { name: "hermes.gateway", caps: [.Fs, .Env, .Clock, .Random, .Tty, .Stdio, .Scheduler, .Process, .Net] }
+     ]
+ }
 diff --git a/packages/llm/chat.blood b/packages/llm/chat.blood
 index 2c75074..e80d605 100644
 --- a/packages/llm/chat.blood
