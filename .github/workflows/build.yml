@@ -3,7 +3,7 @@ on: workflow_dispatch
 permissions:
   contents: write
 env:
-  UPSTREAM_REF: a3189b415c182bdbdcbfe68650992ab3f34483e6
+  UPSTREAM_REF: 0d5122a6b6095c3494818f3688f0af4e4422e47f
   BLOOD_CPU: generic
   BLOOD_JOBS: "3"
 jobs:
@@ -18,7 +18,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/menus-latest.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/exp6-fixes.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -90,7 +90,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/menus-latest.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/exp6-fixes.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -128,7 +128,9 @@ jobs:
           echo $! > mock.pid
           sleep 1
           HERMES_HOME=/tmp/tryhome /usr/bin/time -v timeout 120 ./hermes-x86 -z "say hi" > mock-result.txt 2> mock-time.txt || true
-          kill "$(cat mock.pid)" || true
+          cat > /tmp/tryhome/auth.json <<'JSON'
+          {"version":1,"providers":{"nous":{"tokens":{"access_token":"mock-nous-token","portal_base_url":"http://127.0.0.1:8799"}}},"credential_pool":{}}
+          JSON
           echo ---RESULT---; cat mock-result.txt
           echo ---TIME---; cat mock-time.txt
           echo ---SERVER---; cat mock-server.log
@@ -136,7 +138,7 @@ jobs:
             echo "x86_dev_bytes=$(stat -c%s hermes-x86)"
             grep -E 'Maximum resident set size|Elapsed \(wall clock\)' mock-time.txt || true
           } >> mock-metrics.txt
-          HERMES_HOME=/tmp/tryhome HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=testpass timeout 300 ./hermes-x86 dashboard --host 0.0.0.0 --no-open --port 9129 > dashboard.log 2>&1 &
+          HERMES_HOME=/tmp/tryhome CONNECTOR_GATEWAY_URL=http://127.0.0.1:8799 HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=testpass timeout 600 ./hermes-x86 dashboard --host 0.0.0.0 --no-open --port 9129 > dashboard.log 2>&1 &
           echo $! > dashboard.pid
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:9129/login -o /dev/null && break; sleep 2; done
           curl -s -c cookies.txt -H "Content-Type: application/json" -d '{"provider":"basic","username":"admin","password":"testpass"}' http://127.0.0.1:9129/auth/password-login -o login.json; cat login.json; echo
@@ -151,7 +153,24 @@ jobs:
           done
           cat screens-check.txt
           if [ "$fail" = "0" ]; then echo MENUS-PASS | tee -a mock-metrics.txt; else echo MENUS-FAIL | tee -a mock-metrics.txt; fi
+          python3 .github/scripts/rpc_test.py cookies.txt > rpc-test.log 2>&1 || { cat rpc-test.log; cat dashboard.log; cat mock-server.log; exit 1; }
+          cat rpc-test.log
+          grep -q EXP6-RPC-PASS rpc-test.log && echo EXP6-RPC-PASS | tee -a mock-metrics.txt
+          grep -q '"model":"Dolphin-X1-DeepSeek-V4.1-Flash-Beta"' mock-server.log && echo OVERRIDE-MODEL-SENT | tee -a mock-metrics.txt
+          sid=$(grep -o "SESSION_ID=[^ ]*" rpc-test.log | cut -d= -f2)
+          curl -s -b cookies.txt "http://127.0.0.1:9129/api/sessions/$sid/messages?limit=10" -o messages.json
+          python3 - <<'PYEOF'
+          import json
+          d = json.load(open("messages.json"))
+          page = d.get("pagination") or {}
+          assert "has_more" in page and "next_cursor" in page, page
+          rows = d.get("messages") or []
+          assert rows and all(isinstance(r.get("text"), str) for r in rows), rows
+          print("REST-MESSAGES-PASS", len(rows))
+          PYEOF
+          echo REST-MESSAGES-PASS | tee -a mock-metrics.txt
           kill "$(cat dashboard.pid)" 2>/dev/null || true
+          kill "$(cat mock.pid)" 2>/dev/null || true
           echo ---MODEL-OPTIONS---; cat model-options.json; echo
           grep -q Dolphin-X1-DeepSeek model-options.json && grep -q can_disable_reasoning model-options.json && echo MODEL-OPTIONS-PASS | tee -a mock-metrics.txt || { echo MODEL-OPTIONS-FAIL | tee -a mock-metrics.txt; cat dashboard.log; exit 1; }
           grep -q MOCK-OK mock-result.txt && echo MOCK-PASS | tee -a mock-metrics.txt || { echo MOCK-FAIL | tee -a mock-metrics.txt; exit 1; }
@@ -193,6 +212,8 @@ jobs:
           cat mock/mock-metrics.txt
           grep -q MOCK-PASS mock/mock-metrics.txt
           grep -q MENUS-PASS mock/mock-metrics.txt
+          grep -q EXP6-RPC-PASS mock/mock-metrics.txt
+          grep -q REST-MESSAGES-PASS mock/mock-metrics.txt
           mkdir -p pkg/hermes-blood-exp/home
           cp android/hermes-blood-android-arm64 pkg/hermes-blood-exp/hermes
           chmod +x pkg/hermes-blood-exp/hermes
@@ -220,4 +241,4 @@ jobs:
           tar -czf hermes-blood-android-arm64.tar.gz -C pkg hermes-blood-exp
           ls -lh hermes-blood-android-arm64.tar.gz
           sha256sum hermes-blood-android-arm64.tar.gz android/hermes-blood-android-arm64 | tee SHA256SUMS.txt
-          gh release create v0.2.0-exp5 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp5 latest menus dolphin" --notes "Isolated experimental Android arm64 generic build. Mock provider turn passed on x86 dev build of same source. Android binary itself unproven on phone until installed." || gh release upload v0.2.0-exp5 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create v0.2.0-exp6 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp6 connectors model history" --notes "Isolated experimental Android arm64 generic build from latest upstream. Connectors wired to the saved Nous sign-in and portal catalog; a model chosen in a live session sticks (picker, submit override, session mutation); history rows carry plain text and paging fields are always present. Checked against a mock provider, mock Nous portal and mock connector gateway over the remote RPC on the x86 dev build of the same source. Real Nous linking and the phone itself remain to be proven on the phone." || gh release upload v0.2.0-exp6 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber

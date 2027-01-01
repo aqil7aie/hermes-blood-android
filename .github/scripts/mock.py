@@ -5,7 +5,22 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         print(self.command, self.path, flush=True)
     def do_GET(self):
-        b = json.dumps({"data": [{"id": "mock-model", "object": "model"}]}).encode()
+        # Mock Nous portal + connector gateway for the connectors screen.
+        if self.path.startswith("/api/v1/connectors/catalog"):
+            payload = {"connectors": [{"slug": "mock-app", "name": "Mock App",
+                        "description": "A mock connector", "category": "test",
+                        "logoUrl": None}]}
+        elif self.path.startswith("/api/v1/connectors/accounts"):
+            payload = {"accounts": []}
+        elif self.path.startswith("/v1/connectors"):
+            payload = {"items": [{"connector": "mock-app", "enabled": True,
+                        "connected": False, "connectionStatus": None,
+                        "statusReason": None, "disabledTools": []}],
+                       "nextCursor": ""}
+        else:
+            payload = {"data": [{"id": "mock-model", "object": "model"},
+                                {"id": "Dolphin-X1-DeepSeek-V4.1-Flash-Beta", "object": "model"}]}
+        b = json.dumps(payload).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(b)))
