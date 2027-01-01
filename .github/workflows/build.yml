@@ -18,7 +18,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/picker-v011.patch && grep -A2 'picker_usage only' packages/rpc/models.blood
+        run: cd src && git apply ../patches/dolphin-v011.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -90,7 +90,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/picker-v011.patch && grep -A2 'picker_usage only' packages/rpc/models.blood
+        run: cd src && git apply ../patches/dolphin-v011.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -117,7 +117,7 @@ jobs:
             allow_private_urls: true
           model:
             provider: custom
-            default: mock-model
+            default: Dolphin-X1-DeepSeek-V4.1-Flash-Beta
             base_url: http://127.0.0.1:8799/v1
             api_key: mock-local
           auxiliary:
@@ -145,7 +145,7 @@ jobs:
           echo SCREENS-INFO | tee -a mock-metrics.txt
           kill "$(cat dashboard.pid)" 2>/dev/null || true
           echo ---MODEL-OPTIONS---; cat model-options.json; echo
-          grep -q mock-model model-options.json && echo MODEL-OPTIONS-PASS | tee -a mock-metrics.txt || { echo MODEL-OPTIONS-FAIL | tee -a mock-metrics.txt; cat dashboard.log; exit 1; }
+          grep -q Dolphin-X1-DeepSeek model-options.json && grep -q can_disable_reasoning model-options.json && echo MODEL-OPTIONS-PASS | tee -a mock-metrics.txt || { echo MODEL-OPTIONS-FAIL | tee -a mock-metrics.txt; cat dashboard.log; exit 1; }
           grep -q MOCK-OK mock-result.txt && echo MOCK-PASS | tee -a mock-metrics.txt || { echo MOCK-FAIL | tee -a mock-metrics.txt; exit 1; }
       - uses: actions/cache/save@v4
         if: always()
@@ -202,8 +202,7 @@ jobs:
           SRC=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
           DST="$HOME/hermes-blood-exp"
           mkdir -p "$DST/home"
-          cp "$SRC/hermes" "$DST/hermes"
-          cp "$SRC/run" "$DST/run"
+          if [ "$SRC" != "$DST" ]; then cp "$SRC/hermes" "$DST/hermes"; cp "$SRC/run" "$DST/run"; fi
           chmod +x "$DST/hermes" "$DST/run"
           echo "HERMES-BLOOD-EXP-READY"
           "$DST/run" --help | head -30
@@ -212,4 +211,4 @@ jobs:
           tar -czf hermes-blood-android-arm64.tar.gz -C pkg hermes-blood-exp
           ls -lh hermes-blood-android-arm64.tar.gz
           sha256sum hermes-blood-android-arm64.tar.gz android/hermes-blood-android-arm64 | tee SHA256SUMS.txt
-          gh release create v0.2.0-exp3 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp3 latest main remote screens" --notes "Isolated experimental Android arm64 generic build. Mock provider turn passed on x86 dev build of same source. Android binary itself unproven on phone until installed." || gh release upload v0.2.0-exp3 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create v0.2.0-exp4 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp4 dolphin thinking off" --notes "Isolated experimental Android arm64 generic build. Mock provider turn passed on x86 dev build of same source. Android binary itself unproven on phone until installed." || gh release upload v0.2.0-exp4 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
