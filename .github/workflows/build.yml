@@ -1,5 +1,12 @@
 name: build-hermes-blood-android
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: mock-only diagnosis or full release
+        type: choice
+        options: [full, mock]
+        default: full
 permissions:
   contents: write
 env:
@@ -8,6 +15,7 @@ env:
   BLOOD_JOBS: "3"
 jobs:
   android:
+    if: inputs.mode != 'mock'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -234,6 +242,44 @@ jobs:
           echo ---MODEL-OPTIONS---; cat model-options.json; echo
           grep -q Dolphin-X1-DeepSeek model-options.json && grep -q can_disable_reasoning model-options.json && echo MODEL-OPTIONS-PASS | tee -a mock-metrics.txt || { echo MODEL-OPTIONS-FAIL | tee -a mock-metrics.txt; cat dashboard.log; exit 1; }
           grep -q MOCK-OK mock-result.txt && echo MOCK-PASS | tee -a mock-metrics.txt || { echo MOCK-FAIL | tee -a mock-metrics.txt; exit 1; }
+
+      - name: Phone repro tool turn refresh
+        run: |
+          set -x
+          rm -rf /tmp/reprohome && mkdir -p /tmp/reprohome
+          cat > /tmp/reprohome/config.yaml <<'YAML'
+          _config_version: 67
+          security:
+            allow_private_urls: true
+          model:
+            provider: custom
+            default: Dolphin-X1-DeepSeek-V4.1-Flash-Beta
+            base_url: http://127.0.0.1:8799/v1
+            api_key: mock-local
+          agent:
+            reasoning_effort: none
+          YAML
+          python3 .github/scripts/mock_tools.py > mock-tools.log 2>&1 &
+          echo $! > mock.pid
+          sleep 1
+          start_dash() {
+            HERMES_HOME=/tmp/reprohome HERMES_ALLOW_PRIVATE_URLS=true HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=testpass timeout 600 ./hermes-x86 dashboard --host 0.0.0.0 --no-open --port 9129 > repro-dashboard.log 2>&1 &
+            echo $! > dashboard.pid
+            for i in $(seq 1 60); do curl -sf http://127.0.0.1:9129/login -o /dev/null && break; sleep 2; done
+            curl -s -c cookies.txt -H "Content-Type: application/json" -d '{"provider":"basic","username":"admin","password":"testpass"}' http://127.0.0.1:9129/auth/password-login -o login.json
+            cat login.json; echo
+          }
+          start_dash
+          REPRO_HOME=/tmp/reprohome python3 .github/scripts/repro.py cookies.txt turn 2>&1 | tee repro-turn.log
+          kill "$(cat dashboard.pid)" 2>/dev/null || true
+          for i in $(seq 1 15); do kill -0 "$(cat dashboard.pid)" 2>/dev/null || break; sleep 1; done
+          echo "=== RESTART ==="
+          start_dash
+          REPRO_HOME=/tmp/reprohome python3 .github/scripts/repro.py cookies.txt reopen 2>&1 | tee repro-reopen.log
+          kill "$(cat dashboard.pid)" 2>/dev/null || true
+          kill "$(cat mock.pid)" 2>/dev/null || true
+          echo ---MOCK-TOOLS---; cat mock-tools.log
+          echo ---DASHBOARD---; tail -40 repro-dashboard.log
       - uses: actions/cache/save@v4
         if: always()
         with:
@@ -251,6 +297,7 @@ jobs:
             build-x86.log
           retention-days: 7
   release:
+    if: inputs.mode != 'mock'
     needs: [android, mock]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
