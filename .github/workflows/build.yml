@@ -246,6 +246,8 @@ jobs:
       - name: Phone repro tool turn refresh
         run: |
           set -x
+          pkill -f 'hermes-x86 dashboard' || true
+          sleep 3
           rm -rf /tmp/reprohome && mkdir -p /tmp/reprohome
           cat > /tmp/reprohome/config.yaml <<'YAML'
           _config_version: 67
@@ -276,6 +278,19 @@ jobs:
           echo "=== RESTART ==="
           start_dash
           REPRO_HOME=/tmp/reprohome python3 .github/scripts/repro.py cookies.txt reopen 2>&1 | tee repro-reopen.log
+          echo "=== BOTH FILES BOTH MARKERS ==="
+          kill -9 "$(cat dashboard.pid)" 2>/dev/null || true
+          sleep 2
+          ls -l /tmp/reprohome/state*.db* || true
+          cp /tmp/reprohome/state.db /tmp/reprohome/state.blood.db
+          mkdir -p /tmp/reprohome/.state-db-chosen /tmp/reprohome/.state-blood-db-chosen
+          start_dash
+          REPRO_HOME=/tmp/reprohome python3 .github/scripts/repro.py cookies.txt reopen 2>&1 | tee repro-bothmarkers.log
+          kill -9 "$(cat dashboard.pid)" 2>/dev/null || true
+          sleep 2
+          ls -l /tmp/reprohome/state*.db* || true
+          start_dash
+          REPRO_HOME=/tmp/reprohome python3 .github/scripts/repro.py cookies.txt reopen 2>&1 | tee repro-bothmarkers2.log
           kill "$(cat dashboard.pid)" 2>/dev/null || true
           kill "$(cat mock.pid)" 2>/dev/null || true
           echo ---MOCK-TOOLS---; cat mock-tools.log

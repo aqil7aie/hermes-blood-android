@@ -106,7 +106,7 @@ for q in ("limit=50", "order=latest&limit=50", "order=oldest&limit=50",
 
 # Lists + bearer-token REST, as the remote client carries them
 try:
-    lst = ws.call("session.list", {"stored": True, "limit": 50})
+    lst = ws.call("session.list", {"limit": 50})
     print("rpc-list", json.dumps(lst, ensure_ascii=False)[:800], flush=True)
 except Exception as e:
     print("rpc-list ERROR", e, flush=True)
