@@ -143,7 +143,7 @@ jobs:
           curl -sf -b cookies.txt "http://127.0.0.1:9129/api/model/options?picker_usage=true" -o model-options.json
           : > screens-check.txt
           fail=0
-          for ep in "api/providers/oauth" "api/messaging/platforms" "api/dashboard/plugins" "api/mcp/servers" "api/profiles/projects/tree" "api/cron/jobs" "api/media" "api/plugins/kanban/boards" "api/profiles/default/soul" "api/memory" "api/learning/graph" "api/analytics/usage" "api/audio/voice-config" "api/tools/toolsets" "api/config" "api/env" "api/logs"; do
+          for ep in "api/providers/oauth" "api/messaging/platforms" "api/dashboard/plugins" "api/mcp/servers" "api/profiles/projects/tree" "api/cron/jobs" "api/media?path=%2Ftmp" "api/plugins/kanban/boards" "api/profiles/default/soul" "api/memory" "api/learning/graph" "api/analytics/usage" "api/audio/voice-config" "api/tools/toolsets" "api/config" "api/env" "api/logs"; do
             code=$(curl -s -b cookies.txt -o /tmp/ep.json -w "%{http_code}" "http://127.0.0.1:9129/$ep")
             echo "--- $ep HTTP $code" >> screens-check.txt
             head -c 400 /tmp/ep.json >> screens-check.txt; echo >> screens-check.txt
