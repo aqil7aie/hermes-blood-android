@@ -1,0 +1,73 @@
+name: measure-ram
+on: workflow_dispatch
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download upstream v0.1.1 x86 release (same source as Android build)
+        run: |
+          curl -fsSL -o rel.tar.gz https://github.com/duozokker/hermes-agent-blood/releases/download/v0.1.1-blood/hermes-agent-blood-v0.1.1-linux-x86_64.tar.gz
+          mkdir rel && tar -xzf rel.tar.gz -C rel
+          find rel -type f | head -20
+          HERMES=$(find $PWD/rel -type f -name hermes | head -1)
+          echo "HERMES=$HERMES" >> $GITHUB_ENV
+          ls -lh "$HERMES"
+      - name: Measure gateway idle, chat turn, skill peak and drop
+        run: |
+          mkdir -p /tmp/home/skills/test-skill
+          cat > /tmp/home/config.yaml <<'YAML'
+          _config_version: 67
+          security:
+            allow_private_urls: true
+          model:
+            provider: custom
+            default: mock-model
+            base_url: http://127.0.0.1:8799/v1
+            api_key: mock-local
+          auxiliary:
+            title_generation:
+              enabled: false
+          YAML
+          for i in $(seq 1 10); do mkdir -p /tmp/home/skills/skill-$i; printf -- '---\nname: skill-%s\ndescription: test skill %s\n---\nDo test thing %s.\n' $i $i $i > /tmp/home/skills/skill-$i/SKILL.md; done
+          cat > /tmp/home/skills/test-skill/SKILL.md <<'MD'
+          ---
+          name: test-skill
+          description: allocate memory briefly
+          ---
+          Run the bundled script.
+          MD
+          cat > /tmp/home/skills/test-skill/run.py <<'PY'
+          import time
+          x = bytearray(150*1024*1024)
+          for i in range(0, len(x), 4096): x[i] = 1
+          print("SKILL-ALLOCATED", flush=True)
+          time.sleep(6)
+          PY
+          python3 .github/scripts/mock.py > mock.log 2>&1 &
+          echo $! > mock.pid
+          sleep 1
+          rss() { awk '/VmRSS/{print $2}' /proc/$1/status 2>/dev/null || echo 0; }
+          HERMES_HOME=/tmp/home timeout 40 "$HERMES" gateway run > gateway.log 2>&1 &
+          GW=$!
+          sleep 8
+          echo "gateway_idle_rss_kb=$(rss $GW) alive=$(kill -0 $GW 2>/dev/null && echo yes || echo no)"
+          cat gateway.log | head -30
+          HERMES_HOME=/tmp/home /usr/bin/time -v timeout 60 "$HERMES" -z "say hi" > chat.txt 2> chat-time.txt || true
+          echo "chat_result=$(cat chat.txt)"
+          grep -E 'Maximum resident|Elapsed' chat-time.txt || true
+          echo "gateway_after_chat_rss_kb=$(rss $GW)"
+          python3 /tmp/home/skills/test-skill/run.py > skill.log 2>&1 &
+          SK=$!
+          peak=0
+          for i in $(seq 1 20); do g=$(rss $GW); s=$(rss $SK); t=$((g+s)); [ $t -gt $peak ] && peak=$t; sleep 0.5; done
+          wait $SK || true
+          cat skill.log
+          echo "skill_peak_combined_rss_kb=$peak"
+          sleep 3
+          echo "gateway_after_skill_rss_kb=$(rss $GW)"
+          kill $GW 2>/dev/null || true
+          kill $(cat mock.pid) 2>/dev/null || true
+          sleep 2
+          echo "gateway_stopped=$(kill -0 $GW 2>/dev/null && echo no || echo yes)"
