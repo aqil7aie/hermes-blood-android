@@ -1,0 +1,13 @@
+diff --git a/packages/platforms/matrix/receive.blood b/packages/platforms/matrix/receive.blood
+index cf10ff5..ac85deb 100644
+--- a/packages/platforms/matrix/receive.blood
++++ b/packages/platforms/matrix/receive.blood
+@@ -258,7 +258,7 @@ priv fn absorb(c: Config, s: std.sync.Shared<std.sync.Mutex<State>>, data: std.j
+             if has_changed { forget_room(mut st, id) }
+             let news: Vec<Event> = []
+             for r in raw { let e = read_event(id, r); if is_news(c, mut st, e, now, wall) { news.push(e) } }
+-            if !news.is_empty() { work.push(news) }
++            if !news.is_empty() { work.push(news.clone()) }
+         })
+     })
+     // Rooms do not wait for each other's downloads.
