@@ -3,7 +3,7 @@ on: workflow_dispatch
 permissions:
   contents: write
 env:
-  UPSTREAM_REF: 339fe7935b2818a67ace6ce492c55117b33cb25f
+  UPSTREAM_REF: 5ffb9f2cde838160e98159896b2d21ea97dbc7ce
   BLOOD_CPU: generic
   BLOOD_JOBS: "3"
 jobs:
@@ -17,6 +17,8 @@ jobs:
           repository: duozokker/hermes-agent-blood
           ref: ${{ env.UPSTREAM_REF }}
           path: src
+      - name: Apply model picker fix
+        run: cd src && git apply ../patches/picker-usage.patch && grep -A2 'picker_usage only' packages/rpc/models.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -87,6 +89,8 @@ jobs:
           repository: duozokker/hermes-agent-blood
           ref: ${{ env.UPSTREAM_REF }}
           path: src
+      - name: Apply model picker fix
+        run: cd src && git apply ../patches/picker-usage.patch && grep -A2 'picker_usage only' packages/rpc/models.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -132,6 +136,12 @@ jobs:
             echo "x86_dev_bytes=$(stat -c%s hermes-x86)"
             grep -E 'Maximum resident set size|Elapsed \(wall clock\)' mock-time.txt || true
           } >> mock-metrics.txt
+          HERMES_HOME=/tmp/tryhome timeout 60 ./hermes-x86 dashboard --no-open --port 9129 > dashboard.log 2>&1 &
+          echo $! > dashboard.pid
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:9129/api/model/options?picker_usage=true -o model-options.json && break; sleep 2; done
+          kill "$(cat dashboard.pid)" 2>/dev/null || true
+          echo ---MODEL-OPTIONS---; cat model-options.json; echo
+          grep -q mock-model model-options.json && echo MODEL-OPTIONS-PASS | tee -a mock-metrics.txt || { echo MODEL-OPTIONS-FAIL | tee -a mock-metrics.txt; cat dashboard.log; exit 1; }
           grep -q MOCK-OK mock-result.txt && echo MOCK-PASS | tee -a mock-metrics.txt || { echo MOCK-FAIL | tee -a mock-metrics.txt; exit 1; }
       - uses: actions/cache/save@v4
         if: always()
@@ -198,4 +208,4 @@ jobs:
           tar -czf hermes-blood-android-arm64.tar.gz -C pkg hermes-blood-exp
           ls -lh hermes-blood-android-arm64.tar.gz
           sha256sum hermes-blood-android-arm64.tar.gz android/hermes-blood-android-arm64 | tee SHA256SUMS.txt
-          gh release create v0.1.0-exp1 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental" --notes "Isolated experimental Android arm64 generic build. Mock provider turn passed on x86 dev build of same source. Android binary itself unproven on phone until installed." || gh release upload v0.1.0-exp1 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create v0.2.0-exp2 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp2 model picker fix" --notes "Isolated experimental Android arm64 generic build. Mock provider turn passed on x86 dev build of same source. Android binary itself unproven on phone until installed." || gh release upload v0.2.0-exp2 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
