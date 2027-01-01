@@ -1,0 +1,205 @@
+diff --git a/packages/core/seams.blood b/packages/core/seams.blood
+index ba32e8c..74747fc 100644
+--- a/packages/core/seams.blood
++++ b/packages/core/seams.blood
+@@ -64,6 +64,9 @@ pub shareable service Journal default Journal.None {
+     fn append(session_id: str, message: Message, usage: Option<Usage>);
+     /// The conversation as the model should see it, oldest first, without the system message.
+     fn load(session_id: str) -> Vec<Message> fails { JournalError };
++    /// The conversation as a person reads it: every segment, compacted rows
++    /// included, nothing merged or repaired away. Never the model's copy.
++    fn display(session_id: str) -> Vec<Message> fails { JournalError } { Journal.load(session_id)? }
+     /// The same with what a compaction has since taken out of it. Evidence of what was done, never for the model.
+     fn every(session_id: str) -> Vec<Message> fails { JournalError } { Journal.load(session_id)? }
+     /// Takes the newest `rows` saved messages out of what `load` answers, one row per `append`. The user can
+diff --git a/packages/dashboard/media.blood b/packages/dashboard/media.blood
+index 31740ba..d05fc79 100644
+--- a/packages/dashboard/media.blood
++++ b/packages/dashboard/media.blood
+@@ -21,7 +21,7 @@ pub fn media(r: Request) -> Reply needs { std.sys.Fs, std.sys.Env } {
+     let kind = picture_type(path)
+     if kind.is_empty() { return error(415, "Unsupported media type") }
+     let inside = false
+-    for name in ["images", "screenshots", "cache"] {
++    for name in ["images", "screenshots", "cache", "attachments", "uploads"] {
+         let root = std.sys.Fs.resolve("${r.home}/$name") ?? continue
+         if path.starts_with("$root/") { inside = true }
+     }
+diff --git a/packages/rpc/sessions.blood b/packages/rpc/sessions.blood
+index 6be9cbf..1ed0f18 100644
+--- a/packages/rpc/sessions.blood
++++ b/packages/rpc/sessions.blood
+@@ -85,7 +85,7 @@ priv fn new_session_id() -> str needs { std.sys.Clock, std.sys.Random } fails {
+ priv fn resume(h: Host, client: u64, params: std.json.Value) -> std.json.Value
+     needs { hermes.core.SessionBook, hermes.core.Journal, std.sys.Clock, std.sys.Random } fails { Refusal }
+ {
+-    let omit = hermes.core.flag_at(params, "omit_messages") ?? false
++    let omit = (hermes.core.flag_at(params, "omit_messages") ?? false) || (hermes.core.flag_at(params, "defer_history") ?? false)
+     let id = session_id_of(params)
+     let title = hermes.core.text_or(params, "title", "")
+     if hermes.core.text_at(params, "latest") is .Some(source) {
+@@ -155,7 +155,7 @@ priv fn transcript(id: str) -> Vec<std.json.Value> needs { hermes.core.Journal }
+     // plain text, and the system prompt is not a message of the conversation.
+     // Raw stored rows left the remote unable to read its own history back.
+     let rows: Vec<std.json.Value> = []
+-    match (try hermes.core.Journal.load(id)) {
++    match (try hermes.core.Journal.display(id)) {
+         .Ok(messages) => for m in messages {
+             if m.role == .System { continue }
+             rows.push(transcript_row(m))
+@@ -276,7 +276,7 @@ priv fn session_transcript(h: Host, params: std.json.Value) -> std.json.Value
+             .Some((at ?? 0, parts[2].clone()))
+         },
+     }
+-    let loaded = match (try hermes.core.Journal.load(id)) {
++    let loaded = match (try hermes.core.Journal.display(id)) {
+         .Ok(messages) => messages,
+         .Err(e) => fail refused_field("storage_unavailable", "", e.message),
+     }
+@@ -331,7 +331,13 @@ priv fn rows_mark(rows: [std.json.Value], n: u64) -> str {
+ priv fn transcript_row(m: hermes.core.Message) -> std.json.Value {
+     let row = m.to_json()
+     let o = hermes.core.Obj.new()
+-    hermes.core.each_field(row) { k, v => o.put(k, v.clone()) }
++    hermes.core.each_field(row) { k, v =>
++        // Provider-only baggage never rides the display wire: it bloats one
++        // frame until the client cannot read its own history back.
++        if k != "api_content" && k != "codex_message_items" && k != "codex_reasoning_items" && k != "reasoning_details" && k != "reasoning_content" {
++            o.put(k, v.clone())
++        }
++    }
+     o.text("text", m.plain())
+     o.text("row_kind", "message")
+     // Echo the pictures a row carries, by server path where one is known, so
+diff --git a/packages/store/journal.blood b/packages/store/journal.blood
+index 350659f..01bd32e 100644
+--- a/packages/store/journal.blood
++++ b/packages/store/journal.blood
+@@ -28,7 +28,10 @@ pub layer Live(path: str, options: Options): hermes.core.Journal, hermes.core.Se
+                 lost.with(|mut why: Map<str,str>| { let _ = why.insert(session_id.clone(),"replaced") })
+                 return
+             }
+-            let session = NewSession { id: session_id.clone(), source: options.source.clone(), profile: options.profile.clone(), model: options.model.clone() }
++            // Write where the conversation now lives, not the segment a client
++            // happened to open: a split write is a split chat on reopen.
++            let target = match (try resume_target(mut db, session_id)) { .Ok(t) => t, .Err(_) => session_id.clone() }
++            let session = NewSession { id: target.clone(), source: options.source.clone(), profile: options.profile.clone(), model: options.model.clone() }
+             match (try append_turn(mut db, session, message, usage, options.holder)) {
+                 .Err(e) => {
+                     std.sys.Stdio.eprintln("Could not save message to state.db: ${bsqlite.error_text(e)}")
+@@ -53,7 +56,11 @@ pub layer Live(path: str, options: Options): hermes.core.Journal, hermes.core.Se
+         store.with(|mut db: bsqlite.Database| -> Result<Vec<hermes.core.Message>,hermes.core.JournalError> {
+             let limit = options.max_resume_messages
+             let (rows,held) = db.transaction(|mut tx: bsqlite.Database| -> (Vec<hermes.core.Message>,Option<Coverage>) {
+-                let rows = transcript(mut tx,session_id,.Active,limit)?
++                // The model reads the whole conversation too, not one segment.
++                let rows: Vec<hermes.core.Message> = []
++                for segment in conversation_chain(mut tx,session_id)? {
++                    for m in transcript(mut tx,segment,.Active,limit)? { rows.push(m.clone()) }
++                }
+                 let held: Option<Coverage> = if rows.is_empty() { .None } else { .Some(coverage(mut tx,session_id)?) }
+                 (rows,held)
+             }) catch {
+@@ -73,6 +80,19 @@ pub layer Live(path: str, options: Options): hermes.core.Journal, hermes.core.Se
+         })?
+     }
+ 
++    fn display(session_id: str) -> Vec<hermes.core.Message> fails { hermes.core.JournalError } {
++        store.with(|mut db: bsqlite.Database| -> Result<Vec<hermes.core.Message>,hermes.core.JournalError> {
++            let out: Vec<hermes.core.Message> = []
++            let chain = match (try conversation_chain(mut db, session_id)) { .Ok(c) => c, .Err(_) => [session_id.clone()].to_vec() }
++            for segment in chain {
++                let found: Option<TranscriptPage> = try read_transcript(mut db, segment, TranscriptRead { limit: 100000, include_lineage: false })
++                let .Some(page) = found else { return .Err(hermes.core.JournalError { message: "The saved conversation could not be read." }) }
++                for stored in page.messages { out.push(stored.message.clone()) }
++            }
++            .Ok(out)
++        })?
++    }
++
+     fn every(session_id: str) -> Vec<hermes.core.Message> fails { hermes.core.JournalError } {
+         store.with(|mut db: bsqlite.Database| -> Result<Vec<hermes.core.Message>,hermes.core.JournalError> {
+             let found: Option<Vec<hermes.core.Message>> = try transcript(mut db,session_id,.All,0)
+diff --git a/packages/store/lineage.blood b/packages/store/lineage.blood
+index 61a56f2..2135015 100644
+--- a/packages/store/lineage.blood
++++ b/packages/store/lineage.blood
+@@ -65,6 +65,41 @@ pub fn resume_target(mut db: bsqlite.Database, id: str) -> str needs { std.sys.F
+     best ?? id.clone()
+ }
+ 
++/// The whole conversation, root to live tip, across every segment edge that is
++/// not a fork. Display and model reads use this: a segment alone is not the chat.
++pub fn conversation_chain(mut db: bsqlite.Database, id: str) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
++    let root = id.clone()
++    let seen = Set.new<str>()
++    while seen.insert(root.clone()) {
++        let p = db.query_params("""
++            SELECT p.id,c.model_config FROM sessions c JOIN sessions p ON p.id=c.parent_session_id
++            WHERE c.id=?
++            """, [bsqlite.OwnedVal.text(root)])?
++        if p.is_empty() || forked(p.rows[0].vals[1]) { break }
++        root = p.rows[0].vals[0].as_str() ?? ""
++        if root.is_empty() { break }
++    }
++    let ids: Vec<str> = []
++    let visited = Set.new<str>()
++    while visited.insert(root.clone()) {
++        let row = db.query_params("SELECT 1 FROM sessions WHERE id=?", [bsqlite.OwnedVal.text(root)])?
++        if row.is_empty() { break }
++        ids.push(root.clone())
++        let children = db.query_params("""
++            SELECT id,model_config FROM sessions WHERE parent_session_id=? AND coalesce(source,'')<>'tool'
++            ORDER BY started_at DESC,id DESC
++            """, [bsqlite.OwnedVal.text(root)])?
++        let next = ""
++        for child in children.rows {
++            if !forked(child.vals[1]) { next = child.vals[0].as_str() ?? ""; break }
++        }
++        if next.is_empty() { break }
++        root = next
++    }
++    if ids.is_empty() { ids.push(id.clone()) }
++    ids
++}
++
+ pub fn compress_into(mut db: bsqlite.Database, parent: str, child: str) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error, Error } {
+     write_now(mut db,|mut tx: bsqlite.Database| {
+         if !end_session(mut tx, parent, "compression")? { fail Error.Invalid("No live parent session") }
+diff --git a/packages/store/messages.blood b/packages/store/messages.blood
+index 9b58286..c7acd92 100644
+--- a/packages/store/messages.blood
++++ b/packages/store/messages.blood
+@@ -210,7 +210,11 @@ pub fn transcript(mut db: bsqlite.Database, id: str, mode: Transcript, limit: u6
+     if limit > 0 && rows.len() > limit { fail Error.TooLarge(rows.len().to_i64()) }
+     let messages: Vec<hermes.core.Message> = []
+     for row in rows.rows {
+-        let m = decode_message(rows.columns, row, mode==.Display)?
++        // One unreadable row must not take the whole conversation down with it.
++        let decoded: Option<hermes.core.Message> = match (try decode_message(rows.columns, row, mode==.Display)) {
++            .Ok(m) => .Some(m), .Err(_) => .None,
++        }
++        let .Some(m) = decoded else { continue }
+         // The model's copy knows when each message was said; the wires leave it out.
+         if mode == .Active { m.carry.push(("timestamp",.from_f64(real(row.vals[row.vals.len()-1])))) }
+         messages.push(move m)
+diff --git a/packages/store/pages.blood b/packages/store/pages.blood
+index bd61e63..5a4effd 100644
+--- a/packages/store/pages.blood
++++ b/packages/store/pages.blood
+@@ -107,8 +107,13 @@ pub fn read_transcript(mut db: bsqlite.Database, session: str, request: Transcri
+         let n=std.num.min(rows.len(),request.limit.to_u64())
+         for i in 0..n {
+             let item=rows.rows[if reverse { n-1-i } else { i }]
+-            page.messages.push(StoredMessage { row:item.vals[0].as_i64() ?? 0,position:item.vals[1].as_i64() ?? 0,
+-                timestamp:real(item.vals[2]),durable_id:item.vals[3].as_i64() ?? 0,message:decode_message(rows.columns,item,request.mode==.Display)? })
++            let decoded: Option<hermes.core.Message> = match (try decode_message(rows.columns,item,request.mode==.Display)) {
++                .Ok(m) => .Some(m), .Err(_) => .None,
++            }
++            if decoded is .Some(message) {
++                page.messages.push(StoredMessage { row:item.vals[0].as_i64() ?? 0,position:item.vals[1].as_i64() ?? 0,
++                    timestamp:real(item.vals[2]),durable_id:item.vals[3].as_i64() ?? 0,message:message.clone() })
++            }
+         }
+         if page.more && reverse { page.cursor=.Some(backward_cursor(page.messages[0],request.mode,ids[0])) }
+         page

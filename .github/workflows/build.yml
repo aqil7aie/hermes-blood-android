@@ -18,7 +18,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/exp8-fixes.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/exp8-fixes.patch && git apply ../patches/exp9-inc.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -90,7 +90,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/exp8-fixes.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/exp8-fixes.patch && git apply ../patches/exp9-inc.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -182,6 +182,14 @@ jobs:
           curl -sf -b cookies.txt -H "Content-Type: application/json" -d "{\"data_url\":\"data:image/png;base64,$PNG\",\"filename\":\"dot.png\"}" http://127.0.0.1:9129/api/chat/image-upload -o /tmp/img.json
           python3 -c "import json,os; d=json.load(open('/tmp/img.json')); assert os.path.isfile(d['path']), d; print('IMAGE-UPLOAD-PASS', d['path'])"
           echo IMAGE-UPLOAD-PASS | tee -a mock-metrics.txt
+          IMG_PATH=$(python3 -c "import json; print(json.load(open('/tmp/img.json'))['path'])")
+          mkdir -p /tmp/tryhome/attachments && cp "$IMG_PATH" /tmp/tryhome/attachments/dot.png
+          curl -sf -b cookies.txt -G --data-urlencode "path=/tmp/tryhome/attachments/dot.png" http://127.0.0.1:9129/api/media -o /tmp/media.json
+          python3 -c "import json; d=json.load(open('/tmp/media.json')); assert d.get('data_url','').startswith('data:image/png;base64,'), d; print('MEDIA-ATTACHMENTS-PASS')"
+          echo MEDIA-ATTACHMENTS-PASS | tee -a mock-metrics.txt
+          python3 .github/scripts/chain_test.py cookies.txt "$sid" > chain-test.log 2>&1 || { cat chain-test.log; cat dashboard.log; exit 1; }
+          cat chain-test.log
+          grep -q CHAIN-HISTORY-PASS chain-test.log && echo CHAIN-HISTORY-PASS | tee -a mock-metrics.txt
           printf 'hello file' > /tmp/hello.txt
           curl -sf -b cookies.txt -F file=@/tmp/hello.txt http://127.0.0.1:9129/api/chat/file-upload -o /tmp/file.json
           python3 -c "import json,os; d=json.load(open('/tmp/file.json')); assert os.path.isfile(d['path']), d; print('FILE-UPLOAD-PASS', d['path'])"
@@ -258,4 +266,4 @@ jobs:
           tar -czf hermes-blood-android-arm64.tar.gz -C pkg hermes-blood-exp
           ls -lh hermes-blood-android-arm64.tar.gz
           sha256sum hermes-blood-android-arm64.tar.gz android/hermes-blood-android-arm64 | tee SHA256SUMS.txt
-          gh release create v0.2.0-exp8 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp8 history upload" --notes "Isolated experimental Android arm64 generic build. History refresh answers for stored sessions, whole lineage, empty or stale cursors, pinned exclusion and sidebar faults. Image and file uploads ride with the message, staged uploads are not dropped, attachments are echoed in start, pending and history rows, and own-home uploads need no approval card for vision. Checked against a mock provider over the remote RPC and dashboard on the x86 dev build of the same source. Phone proof remains on the phone." || gh release upload v0.2.0-exp8 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create v0.2.0-exp9 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp9 history chain and image display" --notes "Isolated experimental Android arm64 generic build. Radical history fix: display and model reads walk the whole conversation chain across segments, compacted rows stay visible, one unreadable row no longer drops the chat, writes go to the live tip, provider baggage stripped from history frames, defer_history honoured. Uploaded pictures under attachments/uploads are served by the media endpoint again instead of Retry image. Mock-checked: chain history over RPC with child segment, compacted and bad rows; media data_url for an attachment; plus the exp8 suite. Phone proof remains on the phone." || gh release upload v0.2.0-exp9 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
