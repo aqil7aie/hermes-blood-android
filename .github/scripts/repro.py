@@ -23,7 +23,10 @@ def rest(path):
         except Exception:
             return e.code, {}
 
+FAILURES = []
 def show(name, rows, extra=""):
+    if not rows:
+        FAILURES.append(name)
     texts = [(r.get("role"), (r.get("text") or r.get("content") or "")[:40]
               if isinstance(r.get("text") or r.get("content"), str) else type(r.get("content")).__name__)
              for r in rows]
@@ -89,8 +92,10 @@ try:
 except Exception as e:
     print("rpc-resume-defer ERROR", e, flush=True)
 try:
-    snap = ws.call("session.resume", {"session_id": sid})
+    snap = ws.call("session.resume", {"session_id": sid, "display_projection": True})
     show("rpc-resume", snap.get("messages") or [], "count=%s" % snap.get("message_count"))
+    show("rpc-resume-display", snap.get("display_messages") or [],
+         "count=%s" % snap.get("message_count"))
 except Exception as e:
     print("rpc-resume ERROR", e, flush=True)
 
@@ -149,4 +154,6 @@ for name in ("state.db", "state.blood.db"):
     except Exception as e:
         print("DB", name, "ERROR", e, flush=True)
     db.close()
-print("REPRO-DONE", mode, flush=True)
+print("REPRO-DONE", mode, "failures=", FAILURES, flush=True)
+if not FAILURES:
+    print("EXP12-REPRO-PASS", mode, flush=True)
