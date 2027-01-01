@@ -138,7 +138,7 @@ jobs:
             echo "x86_dev_bytes=$(stat -c%s hermes-x86)"
             grep -E 'Maximum resident set size|Elapsed \(wall clock\)' mock-time.txt || true
           } >> mock-metrics.txt
-          HERMES_HOME=/tmp/tryhome CONNECTOR_GATEWAY_URL=http://127.0.0.1:8799 HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=testpass timeout 600 ./hermes-x86 dashboard --host 0.0.0.0 --no-open --port 9129 > dashboard.log 2>&1 &
+          HERMES_HOME=/tmp/tryhome HERMES_ALLOW_PRIVATE_URLS=true CONNECTOR_GATEWAY_URL=http://127.0.0.1:8799 HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=testpass timeout 600 ./hermes-x86 dashboard --host 0.0.0.0 --no-open --port 9129 > dashboard.log 2>&1 &
           echo $! > dashboard.pid
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:9129/login -o /dev/null && break; sleep 2; done
           curl -s -c cookies.txt -H "Content-Type: application/json" -d '{"provider":"basic","username":"admin","password":"testpass"}' http://127.0.0.1:9129/auth/password-login -o login.json; cat login.json; echo
