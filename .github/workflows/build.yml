@@ -3,7 +3,7 @@ on: workflow_dispatch
 permissions:
   contents: write
 env:
-  UPSTREAM_REF: 339fe7935b2818a67ace6ce492c55117b33cb25f
+  UPSTREAM_REF: a3189b415c182bdbdcbfe68650992ab3f34483e6
   BLOOD_CPU: generic
   BLOOD_JOBS: "3"
 jobs:
@@ -18,7 +18,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/dolphin-v011.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/menus-latest.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -90,7 +90,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/dolphin-v011.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/menus-latest.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -141,8 +141,16 @@ jobs:
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:9129/login -o /dev/null && break; sleep 2; done
           curl -s -c cookies.txt -H "Content-Type: application/json" -d '{"provider":"basic","username":"admin","password":"testpass"}' http://127.0.0.1:9129/auth/password-login -o login.json; cat login.json; echo
           curl -sf -b cookies.txt "http://127.0.0.1:9129/api/model/options?picker_usage=true" -o model-options.json
-          for ep in "api/mcp/servers" "api/dashboard/plugins" "api/learning/graph" "api/profiles/default/soul"; do echo "--- $ep"; curl -s -b cookies.txt -w "\nHTTP %{http_code}\n" "http://127.0.0.1:9129/$ep" | head -c 600; echo; done | tee screens-check.txt
-          echo SCREENS-INFO | tee -a mock-metrics.txt
+          : > screens-check.txt
+          fail=0
+          for ep in "api/providers/oauth" "api/messaging/platforms" "api/dashboard/plugins" "api/mcp/servers" "api/profiles/projects/tree" "api/cron/jobs" "api/media" "api/plugins/kanban/boards" "api/profiles/default/soul" "api/memory" "api/learning/graph" "api/analytics/usage" "api/audio/voice-config" "api/tools/toolsets" "api/config" "api/env" "api/logs"; do
+            code=$(curl -s -b cookies.txt -o /tmp/ep.json -w "%{http_code}" "http://127.0.0.1:9129/$ep")
+            echo "--- $ep HTTP $code" >> screens-check.txt
+            head -c 400 /tmp/ep.json >> screens-check.txt; echo >> screens-check.txt
+            if [ "$code" = "501" ] || grep -qi "not ported" /tmp/ep.json; then echo "MENU-FAIL $ep" | tee -a mock-metrics.txt; fail=1; fi
+          done
+          cat screens-check.txt
+          if [ "$fail" = "0" ]; then echo MENUS-PASS | tee -a mock-metrics.txt; else echo MENUS-FAIL | tee -a mock-metrics.txt; fi
           kill "$(cat dashboard.pid)" 2>/dev/null || true
           echo ---MODEL-OPTIONS---; cat model-options.json; echo
           grep -q Dolphin-X1-DeepSeek model-options.json && grep -q can_disable_reasoning model-options.json && echo MODEL-OPTIONS-PASS | tee -a mock-metrics.txt || { echo MODEL-OPTIONS-FAIL | tee -a mock-metrics.txt; cat dashboard.log; exit 1; }
@@ -184,6 +192,7 @@ jobs:
           cat android/android-metrics.txt
           cat mock/mock-metrics.txt
           grep -q MOCK-PASS mock/mock-metrics.txt
+          grep -q MENUS-PASS mock/mock-metrics.txt
           mkdir -p pkg/hermes-blood-exp/home
           cp android/hermes-blood-android-arm64 pkg/hermes-blood-exp/hermes
           chmod +x pkg/hermes-blood-exp/hermes
@@ -211,4 +220,4 @@ jobs:
           tar -czf hermes-blood-android-arm64.tar.gz -C pkg hermes-blood-exp
           ls -lh hermes-blood-android-arm64.tar.gz
           sha256sum hermes-blood-android-arm64.tar.gz android/hermes-blood-android-arm64 | tee SHA256SUMS.txt
-          gh release create v0.2.0-exp4 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp4 dolphin thinking off" --notes "Isolated experimental Android arm64 generic build. Mock provider turn passed on x86 dev build of same source. Android binary itself unproven on phone until installed." || gh release upload v0.2.0-exp4 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create v0.2.0-exp5 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp5 latest menus dolphin" --notes "Isolated experimental Android arm64 generic build. Mock provider turn passed on x86 dev build of same source. Android binary itself unproven on phone until installed." || gh release upload v0.2.0-exp5 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
