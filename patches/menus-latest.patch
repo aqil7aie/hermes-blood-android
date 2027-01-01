@@ -1,8 +1,8 @@
 diff --git a/packages/dashboard/manage.blood b/packages/dashboard/manage.blood
-index 094d22b..60c0777 100644
+index 094d22b..797c92e 100644
 --- a/packages/dashboard/manage.blood
 +++ b/packages/dashboard/manage.blood
-@@ -70,6 +70,34 @@ pub fn manage(r: Request, key: str) -> Reply needs { std.sys.Fs, std.sys.Env, st
+@@ -70,6 +70,33 @@ pub fn manage(r: Request, key: str) -> Reply needs { std.sys.Fs, std.sys.Env, st
              o.list("hooks",move rows)
          },
          "GET /api/logs" => return logs(r)?,
@@ -10,10 +10,9 @@ index 094d22b..60c0777 100644
 +            // The sidebar tree the remote asks for: the projects of this
 +            // profile, each as a node. Sessions are not grouped here.
 +            let agent = hermes.social.agent_of(home)
-+            let db = try hermes.social.open_projects(home)
 +            let rows: Vec<std.json.Value> = []
 +            let active: Option<str> = .None
-+            if db is .Ok(mut store) {
++            if (try hermes.social.open_projects(home)) is .Ok(store) {
 +                for p in (try hermes.social.projects_of(mut store, agent)) ?? [] {
 +                    let node = hermes.core.Obj.new()
 +                    node.text("id", p.id)
