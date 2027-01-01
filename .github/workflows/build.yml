@@ -18,7 +18,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/exp7-fixes.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/exp8-fixes.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -90,7 +90,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/exp7-fixes.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/exp8-fixes.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -169,6 +169,23 @@ jobs:
           print("REST-MESSAGES-PASS", len(rows))
           PYEOF
           echo REST-MESSAGES-PASS | tee -a mock-metrics.txt
+          for q in "limit=10&tool_preview_chars=5" "limit=10&omit_tool_outputs=true" "limit=0" "before_cursor=" "before_cursor=stale" "order=latest&limit=2"; do
+            curl -s -b cookies.txt "http://127.0.0.1:9129/api/sessions/$sid/messages?$q" -o /tmp/hist.json
+            python3 -c "import json,sys; d=json.load(open('/tmp/hist.json')); assert isinstance(d.get('messages'),list) and d['messages'], d; assert 'has_more' in d['pagination']"
+          done
+          echo HISTORY-PASS | tee -a mock-metrics.txt
+          curl -sf -b cookies.txt "http://127.0.0.1:9129/api/profiles/sessions?exclude_pinned=true" -o /tmp/pinned.json
+          curl -sf -b cookies.txt "http://127.0.0.1:9129/api/profiles/sessions/sidebar" -o /tmp/sidebar.json
+          python3 -c "import json; assert 'sessions' in json.load(open('/tmp/pinned.json')); assert 'recents' in json.load(open('/tmp/sidebar.json'))"
+          echo SIDEBAR-PASS | tee -a mock-metrics.txt
+          PNG=$(python3 -c "import base64; print(base64.b64encode(bytes.fromhex('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6360000000020001e221bc330000000049454e44ae426082')).decode())")
+          curl -sf -b cookies.txt -H "Content-Type: application/json" -d "{\"data_url\":\"data:image/png;base64,$PNG\",\"filename\":\"dot.png\"}" http://127.0.0.1:9129/api/chat/image-upload -o /tmp/img.json
+          python3 -c "import json,os; d=json.load(open('/tmp/img.json')); assert os.path.isfile(d['path']), d; print('IMAGE-UPLOAD-PASS', d['path'])"
+          echo IMAGE-UPLOAD-PASS | tee -a mock-metrics.txt
+          printf 'hello file' > /tmp/hello.txt
+          curl -sf -b cookies.txt -F file=@/tmp/hello.txt http://127.0.0.1:9129/api/chat/file-upload -o /tmp/file.json
+          python3 -c "import json,os; d=json.load(open('/tmp/file.json')); assert os.path.isfile(d['path']), d; print('FILE-UPLOAD-PASS', d['path'])"
+          echo FILE-UPLOAD-PASS | tee -a mock-metrics.txt
           kill "$(cat dashboard.pid)" 2>/dev/null || true
           kill "$(cat mock.pid)" 2>/dev/null || true
           echo ---MODEL-OPTIONS---; cat model-options.json; echo
@@ -241,4 +258,4 @@ jobs:
           tar -czf hermes-blood-android-arm64.tar.gz -C pkg hermes-blood-exp
           ls -lh hermes-blood-android-arm64.tar.gz
           sha256sum hermes-blood-android-arm64.tar.gz android/hermes-blood-android-arm64 | tee SHA256SUMS.txt
-          gh release create v0.2.0-exp7 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp7 history kanban plugins nous model" --notes "Isolated experimental Android arm64 generic build from latest upstream. History refresh no longer refused for tool rows or chains and paging ends cleanly; Kanban exposed as an enabled built-in plugin; native plugin toggles complete with an activation; Nous sign-in uses the program public device client; model picker words are parsed so switching in a live chat sticks. Checked against a mock provider, mock Nous portal and mock connector gateway over the remote RPC on the x86 dev build of the same source. Real Nous linking and the phone itself remain to be proven on the phone." || gh release upload v0.2.0-exp7 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create v0.2.0-exp8 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp8 history upload" --notes "Isolated experimental Android arm64 generic build. History refresh answers for stored sessions, whole lineage, empty or stale cursors, pinned exclusion and sidebar faults. Image and file uploads ride with the message, staged uploads are not dropped, attachments are echoed in start, pending and history rows, and own-home uploads need no approval card for vision. Checked against a mock provider over the remote RPC and dashboard on the x86 dev build of the same source. Phone proof remains on the phone." || gh release upload v0.2.0-exp8 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
