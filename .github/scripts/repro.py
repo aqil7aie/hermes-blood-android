@@ -87,7 +87,7 @@ for label, params in (
         print("rpc-transcript-" + label, "ERROR", e, flush=True)
 try:
     snap = ws.call("session.resume", {"session_id": sid, "defer_history": True})
-    show("rpc-resume-defer", snap.get("messages") or [],
+    print("rpc-resume-defer rows=", len(snap.get("messages") or []),
          "count=%s omitted=%s" % (snap.get("message_count"), snap.get("messages_omitted")))
 except Exception as e:
     print("rpc-resume-defer ERROR", e, flush=True)
