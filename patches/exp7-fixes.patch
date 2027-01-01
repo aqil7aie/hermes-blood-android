@@ -290,7 +290,7 @@ index afd28f8..455a685 100644
  
  priv const SG_SCAN_WINDOW: u64 = 262144
 diff --git a/packages/rpc/config.blood b/packages/rpc/config.blood
-index f1039ee..772446b 100644
+index f1039ee..4aa14e0 100644
 --- a/packages/rpc/config.blood
 +++ b/packages/rpc/config.blood
 @@ -243,8 +243,22 @@ priv fn set_config(h: Host, s: GroupSite, params: std.json.Value) -> hermes.core
@@ -302,7 +302,7 @@ index f1039ee..772446b 100644
 +        "model" => {
 +            // No live session named (or a global choice): this is the profile default.
 +            let raw = if value.is_object() { hermes.core.text_or(value, "model", "") } else { value.as_str() ?? "" }
-+            let (model, named, _) = model_words(raw.trim())
++            let (model, named, _effort) = model_words(raw.trim())
 +            let provider = hermes.core.text_or(params, "provider", if value.is_object() { hermes.core.text_or(value, "provider", "") } else { "" })
 +            let provider = if provider.trim().is_empty() { named } else { provider }
 +            if model.trim().is_empty() { refuse(4002, "model value required") } else {
@@ -518,16 +518,20 @@ index 69c3612..474013f 100644
      o.put("plugin", row_of(s, m.key))
      .Done { result: hermes.core.Obj.done(move o) }
 diff --git a/packages/rpc/prompts.blood b/packages/rpc/prompts.blood
-index 195bd80..f76d051 100644
+index 195bd80..762ce11 100644
 --- a/packages/rpc/prompts.blood
 +++ b/packages/rpc/prompts.blood
-@@ -7,9 +7,65 @@ priv fn needs_view(s: State, i: u64, client: u64) -> Option<Refusal> {
+@@ -7,9 +7,69 @@ priv fn needs_view(s: State, i: u64, client: u64) -> Option<Refusal> {
      .Some(refused_field("permission_denied", "subscription", "resume required"))
  }
  
 +/// The picker sends the model command's own words as the value:
 +/// `name --provider custom --session`. Split them; storing the whole line
 +/// as the model name left every choice unresolvable and the default won.
++priv fn either(first: Option<str>, second: Option<str>) -> Option<str> {
++    match first { .Some(v) => .Some(v.clone()), .None => second }
++}
++
 +priv fn model_words(raw: str) -> (str, str, Option<str>) {
 +    let words = raw.split_whitespace()
 +    let name: Vec<str> = []
@@ -577,7 +581,7 @@ index 195bd80..f76d051 100644
 +    let (model, named, effort) = model_words(hermes.core.text_or(over, "model", "").trim())
 +    if model.is_empty() { return }
 +    let provider = hermes.core.text_or(over, "provider", "").trim().clone()
-+    let _ = apply_model_choice(h, params, model, if provider.is_empty() { named } else { provider }, hermes.core.text_at(over, "reasoning") ?? effort)?
++    let _ = apply_model_choice(h, params, model, if provider.is_empty() { named } else { provider }, either(hermes.core.text_at(over, "reasoning"), effort))?
 +}
 +
  priv fn submit(h: Host, client: u64, params: std.json.Value) -> std.json.Value
@@ -588,7 +592,7 @@ index 195bd80..f76d051 100644
      let input = hermes.core.text_or(params, "submission_id", hermes.core.text_or(params, "input_id", ""))
      let interrupts = hermes.core.text_at(params, "interrupt_admission_id")
      let queued = hermes.core.flag_at(params, "queued") ?? false
-@@ -105,7 +161,8 @@ priv fn queued_at(s: State, i: u64, params: std.json.Value) -> Result<u64, Refus
+@@ -105,7 +165,8 @@ priv fn queued_at(s: State, i: u64, params: std.json.Value) -> Result<u64, Refus
  }
  
  /// Edits a queued message: the old one is cancelled, the new one joins the end of the queue.
@@ -598,7 +602,7 @@ index 195bd80..f76d051 100644
      let input = hermes.core.text_or(params, "submission_id", "")
      let a = new_admission(params, input)?
      with_session(h, params) { mut s, i =>
-@@ -344,7 +401,31 @@ priv fn session_config(h: Host, params: std.json.Value, write: bool) -> Option<s
+@@ -344,7 +405,31 @@ priv fn session_config(h: Host, params: std.json.Value, write: bool) -> Option<s
      needs { hermes.core.Settings, hermes.core.SessionBook } fails { Refusal }
  {
      let key = hermes.core.text_or(params, "key", "")
@@ -613,7 +617,7 @@ index 195bd80..f76d051 100644
 +        let provider = if provider.trim().is_empty() { named } else { provider }
 +        let reasoning = match hermes.core.text_at(params, "reasoning") {
 +            .Some(level) => Option<str>.Some(level.clone()),
-+            .None => if given.is_object() { hermes.core.text_at(given, "reasoning") ?? effort } else { effort },
++            .None => if given.is_object() { either(hermes.core.text_at(given, "reasoning"), effort) } else { effort },
 +        }
 +        if write {
 +            if model.trim().is_empty() { fail refused("invalid_params") }
@@ -645,7 +649,7 @@ index 9124b9f..b5856c9 100644
  
                  let _ = say(mut p, id, "clarify", "two")?
 diff --git a/packages/rpc/sessions.blood b/packages/rpc/sessions.blood
-index 43bf787..073684a 100644
+index 43bf787..ef21ba7 100644
 --- a/packages/rpc/sessions.blood
 +++ b/packages/rpc/sessions.blood
 @@ -151,9 +151,15 @@ priv fn attach(h: Host, client: u64, id: str, omit: bool) -> std.json.Value
@@ -718,7 +722,7 @@ index 43bf787..073684a 100644
 +                let provider = hermes.core.text_or(payload, "provider", "").trim().clone()
 +                let provider = if provider.is_empty() { named } else { provider }
 +                if !provider.is_empty() { s.sessions[i].card.provider = provider }
-+                if (hermes.core.text_at(payload, "reasoning") ?? effort) is .Some(level) { s.sessions[i].effort = .Some(level.clone()) }
++                if either(hermes.core.text_at(payload, "reasoning"), effort) is .Some(level) { s.sessions[i].effort = .Some(level.clone()) }
                  s.look_up_facts(i)
                  o.text("model", model)
                  o.text("provider", s.sessions[i].card.provider)
