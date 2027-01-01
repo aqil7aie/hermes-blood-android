@@ -1,3 +1,19 @@
+diff --git a/packages/connectors/account_rpc.blood b/packages/connectors/account_rpc.blood
+index a59947d..a559257 100644
+--- a/packages/connectors/account_rpc.blood
++++ b/packages/connectors/account_rpc.blood
+@@ -17,7 +17,10 @@ priv fn portal_call(g: Gateway,group: str,method: http.Method,path: str,body: st
+     let req=http.ClientRequest.new(method,"${g.portal}/api/v1/connectors$path").with_timeout(http.ClientTimeout { total_ms:30000 })
+     if path!="/catalog/public" { req=req.with_bearer(g.portal_token) ?? fail unavailable(group) }
+     if !(body is .Null) { req=req.with_json_body(body.encode()) }
+-    let r=hermes.platforms.kit.call(req) ?? fail unavailable(group)
++    let r=match (try hermes.platforms.kit.call(req)) {
++        .Ok(reply) => reply,
++        .Err(e) => fail refusal(5034,"${group}_unavailable","Connector $group is unavailable: ${e.send_error().message}"),
++    }
+     let v=r.json()
+     if r.is_ok() && v is .Object { .. } { return v.clone() }
+     let code=text(v,"error",text(field(v,"error"),"code"))
 diff --git a/packages/dashboard/manage.blood b/packages/dashboard/manage.blood
 index 094d22b..a2c92b9 100644
 --- a/packages/dashboard/manage.blood
