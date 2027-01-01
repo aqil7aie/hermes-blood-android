@@ -1,0 +1,35 @@
+diff --git a/packages/rpc/config.blood b/packages/rpc/config.blood
+index 7af94e0..8fae38c 100644
+--- a/packages/rpc/config.blood
++++ b/packages/rpc/config.blood
+@@ -184,7 +184,13 @@ priv fn get_config(h: Host, s: GroupSite, params: std.json.Value) -> hermes.core
+             o.float("mtime", match (try std.sys.Fs.stat(hermes.config.config_path(s.home))) { .Ok(st) => st.modified.ns.to_f64() / 1.0e9, .Err(_) => 0.0 })
+             o.text("mcp_rev", mcp_revision(own))
+         },
+-        "provider" => return refuse(5013, "config.get provider: not ported yet"),
++        "provider" => {
++            // The chosen provider and model, never the key.
++            let model = setting_at(own, "model")
++            o.text("value", if model.is_object() { hermes.core.text_or(model, "provider", "") } else { "" })
++            o.text("model", chosen_model(own))
++            o.text("base_url", if model.is_object() { hermes.core.text_or(model, "base_url", "") } else { "" })
++        },
+         _ => return refuse(4002, "unknown config key: $key"),
+     }
+     .Done { result: hermes.core.Obj.done(move o) }
+diff --git a/packages/rpc/models.blood b/packages/rpc/models.blood
+index c71a69e..11f4e9c 100644
+--- a/packages/rpc/models.blood
++++ b/packages/rpc/models.blood
+@@ -21,9 +21,8 @@ pub layer ModelMethods(h: Host, home: str, env: std.sys.EnvMap): hermes.core.Hos
+                 provide { std.sys.Env.Fixed(h.environment(env)) } { provider_auth(h, home, method, params) },
+             "model.options" => {
+                 let now = h.environment(env)
+-                if hermes.core.flag_at(params, "picker_usage") == .Some(true) {
+-                    return refusal(not_ported("model.options with picker_usage"))
+-                }
++                // picker_usage only asks for extra usage figures beside each
++                // row; the inventory itself is the same, so answer it.
+                 let chosen = session_chosen_model(h, params)
+                 provide { std.sys.Env.Fixed(now.clone()) } { .Done { result: model_options(home, now, chosen, params) } }
+             },
