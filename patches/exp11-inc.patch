@@ -147,7 +147,7 @@ diff -ruN '--exclude=.git' a/packages/store/journal.blood b/packages/store/journ
                  }
 diff -ruN '--exclude=.git' a/packages/store/lineage.blood b/packages/store/lineage.blood
 --- a/packages/store/lineage.blood	2027-01-01 19:51:04.949995415 +0000
-+++ b/packages/store/lineage.blood	2027-01-01 20:49:38.446152004 +0000
++++ b/packages/store/lineage.blood	2027-01-01 20:53:29.969316342 +0000
 @@ -6,34 +6,14 @@
          hermes.core.text_at(v, "_branched_from").is_some() || hermes.core.text_at(v, "_reset_from").is_some()
  }
@@ -186,7 +186,7 @@ diff -ruN '--exclude=.git' a/packages/store/lineage.blood b/packages/store/linea
 -        }
 -    }
 -    ids
-+    conversation_chain(mut db, id)
++    conversation_chain(mut db, id)?
  }
  
  /// Where a turn that had to wait goes on: the live tip of a compressed conversation, then the deepest later
