@@ -48,7 +48,27 @@ jobs:
           python3 .github/scripts/mock.py > mock.log 2>&1 &
           echo $! > mock.pid
           sleep 1
-          rss() { awk '/VmRSS/{print $2}' /proc/$1/status 2>/dev/null || echo 0; }
+          rss() { python3 - "$1" <<'PYEOF'
+          import os,sys
+          root=int(sys.argv[1]); total=0; seen=set(); stack=[root]
+          kids={}
+          for pid in os.listdir('/proc'):
+              if not pid.isdigit(): continue
+              try:
+                  stat=open(f'/proc/{pid}/stat').read().split()
+                  kids.setdefault(int(stat[3]),[]).append(int(pid))
+              except Exception: pass
+          while stack:
+              pid=stack.pop()
+              if pid in seen: continue
+              seen.add(pid); stack.extend(kids.get(pid,[]))
+              try:
+                  for line in open(f'/proc/{pid}/status'):
+                      if line.startswith('VmRSS:'): total+=int(line.split()[1])
+              except Exception: pass
+          print(total)
+          PYEOF
+          }
           HERMES_HOME=/tmp/home WEBHOOK_ENABLED=true WEBHOOK_PORT=8644 timeout 60 "$HERMES" gateway run > gateway.log 2>&1 &
           GW=$!
           sleep 8
