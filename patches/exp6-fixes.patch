@@ -273,9 +273,18 @@ index f75edc4..827a454 100644
      }
      if method == "connectors.list" && answer is .Err(e) && e.code == 4031 {
 diff --git a/packages/rpc/contract.blood b/packages/rpc/contract.blood
-index cfdea7f..4874596 100644
+index cfdea7f..86e11b9 100644
 --- a/packages/rpc/contract.blood
 +++ b/packages/rpc/contract.blood
+@@ -622,7 +622,7 @@ pub fn named_shape(name: str) -> Option<str> {
+         "CanonicalClientIdentity" => .Some(r#"{name:str,version?:str|null,kind?:str|null}"#),
+         "CanonicalClientLabel" => .Some(r#"{name:str,version?:str|null,kind?:str|null}"#),
+         "CanonicalConfigGetResult" => .Some(r#"{value?:str|bool|null,managed?:bool|null,display?:str|null,tool_progress?:str|null,model?:str|null,provider?:str|null,providers?:ConfigProviderRef[]|null,home?:str|null,cwd?:str|null,branch?:str|null,config?:object|null,prompt?:str|null,mtime?:num|null,mcp_rev?:str|null,key?:str|null,scope?:str|null,options?:("normal"|"fast"|"auto"|"cold"|"ultrafast")[]|null}"#),
+-        "CanonicalConfigSetParams" => .Some(r#"{profile?:str|null,session_id?:str|null,key:str,value?:any,confirm_expensive_model?:bool|null,scope?:"session"|"global"|null}"#),
++        "CanonicalConfigSetParams" => .Some(r#"{profile?:str|null,session_id?:str|null,key:str,value?:any,confirm_expensive_model?:bool|null,provider?:str|null,reasoning?:str|null,scope?:"session"|"global"|null}"#),
+         "CanonicalCorrectionAck" => .Some(r#"{status:"queued"|"redirected"|"rejected",text:str,execution_generation:int,authority_epoch:int,delivered?:false|null,submission_id?:str|null}"#),
+         "CanonicalCorrectionParams" => .Some(r#"{profile?:str|null,session_id:str,execution_generation:int,text:str,voice_aside?:VoiceAside|null,attachments?:CanonicalAttachment[]|null}"#),
+         "CanonicalCorrectionResult" => .Some(r#"CanonicalCorrectionAck|CanonicalVoiceStopped"#),
 @@ -1260,7 +1260,7 @@ pub fn named_shape(name: str) -> Option<str> {
          "SessionLiveInfo" => .Some(r#"{model?:str,provider?:str,reasoning_effort?:str,reasoning_effort_wire?:str,service_tier?:str,fast?:bool,yolo?:bool,approval_mode?:str,tools?:map<str[]>,skills?:map<str[]>,cwd?:str,branch?:str|null,project?:ProjectRef|null,terminal_backend?:str,personality?:str,running?:bool,turn_started_at?:num|null,title?:str,stored_session_id?:str,desktop_contract?:int|str|null,version?:str,release_date?:str,update_behind?:any|null,update_command?:str,usage?:Usage|null,profile_name?:str|null,mcp_servers?:McpServerStatus[],system_prompt?:str|null,credential_warning?:str|null,lazy?:bool|null,...}"#),
          "SessionMostRecentParams" => .Some(r#"{profile?:str|null}"#),
