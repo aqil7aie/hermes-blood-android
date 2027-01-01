@@ -324,7 +324,7 @@ index c71a69e..f229193 100644
      }
      hermes.core.Obj.done(move o)
 diff --git a/packages/rpc/prompts.blood b/packages/rpc/prompts.blood
-index 195bd80..d5df519 100644
+index 195bd80..67ef1fc 100644
 --- a/packages/rpc/prompts.blood
 +++ b/packages/rpc/prompts.blood
 @@ -7,9 +7,43 @@ priv fn needs_view(s: State, i: u64, client: u64) -> Option<Refusal> {
@@ -382,7 +382,7 @@ index 195bd80..d5df519 100644
      let input = hermes.core.text_or(params, "submission_id", "")
      let a = new_admission(params, input)?
      with_session(h, params) { mut s, i =>
-@@ -344,7 +379,26 @@ priv fn session_config(h: Host, params: std.json.Value, write: bool) -> Option<s
+@@ -344,7 +379,29 @@ priv fn session_config(h: Host, params: std.json.Value, write: bool) -> Option<s
      needs { hermes.core.Settings, hermes.core.SessionBook } fails { Refusal }
  {
      let key = hermes.core.text_or(params, "key", "")
@@ -393,7 +393,10 @@ index 195bd80..d5df519 100644
 +        let given = hermes.core.at(params, "value") ?? .Null
 +        let model = if given.is_object() { hermes.core.text_or(given, "model", "") } else { given.as_str() ?? "" }
 +        let provider = hermes.core.text_or(params, "provider", if given.is_object() { hermes.core.text_or(given, "provider", "") } else { "" })
-+        let reasoning = hermes.core.text_at(params, "reasoning") ?? (if given.is_object() { hermes.core.text_at(given, "reasoning") } else { Option<str>.None })
++        let reasoning = match hermes.core.text_at(params, "reasoning") {
++            .Some(level) => .Some(level.clone()),
++            .None => if given.is_object() { hermes.core.text_at(given, "reasoning") } else { Option<str>.None },
++        }
 +        if write {
 +            if model.trim().is_empty() { fail refused("invalid_params") }
 +            apply_model_choice(h, params, model.trim().clone(), provider.trim().clone(), reasoning)?
