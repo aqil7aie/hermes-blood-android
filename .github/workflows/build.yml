@@ -17,14 +17,13 @@ jobs:
           repository: duozokker/hermes-agent-blood
           ref: ${{ env.UPSTREAM_REF }}
           path: src
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
           key: blood-0.0.28-android-${{ env.UPSTREAM_REF }}-${{ github.run_id }}
           restore-keys: |
             blood-0.0.28-android-
             blood-0.0.28-
-          save-always: true
       - name: Get Blood 0.0.28
         run: sh .github/scripts/get-blood.sh
       - name: Build Android arm64 generic
@@ -34,7 +33,8 @@ jobs:
           echo "NDK=$ANDROID_NDK_HOME"
           cd src
           start=$(date +%s)
-          timeout 3000 /usr/bin/time -v "$BLOOD" build --release --opt 2 --lto off --target android-arm64 hermes.main -o ../hermes-blood-android-arm64 > ../build-android.log 2>&1 || { tail -100 ../build-android.log; exit 1; }
+          (while true; do sleep 300; echo "PROGRESS $(date -u +%H:%M:%S) cache=$(du -sh ~/.cache/blood 2>/dev/null | cut -f1)"; free -h | head -2; ps -o pid,etime,%cpu,rss,comm -C blood,clang,ld.lld 2>/dev/null | head -20; done) & MON=$!; timeout 3000 /usr/bin/time -v "$BLOOD" build --release --opt 2 --lto off --target android-arm64 hermes.main -o ../hermes-blood-android-arm64 > ../build-android.log 2>&1 || { tail -100 ../build-android.log; exit 1; }
+          kill $MON 2>/dev/null || true
           end=$(date +%s)
           echo "build_seconds=$((end-start))" | tee ../android-metrics.txt
           tail -30 ../build-android.log
@@ -56,7 +56,13 @@ jobs:
           "$READELF" -l hermes-blood-android-arm64 | grep -E 'INTERP|Requesting' || true
           "$READELF" -d hermes-blood-android-arm64 | grep NEEDED || true
           cat android-metrics.txt
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.cache/blood
+          key: blood-0.0.28-android-${{ env.UPSTREAM_REF }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v4
+        if: success()
         with:
           name: android-binary
           path: |
@@ -74,14 +80,13 @@ jobs:
           repository: duozokker/hermes-agent-blood
           ref: ${{ env.UPSTREAM_REF }}
           path: src
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
           key: blood-0.0.28-x86dev-${{ env.UPSTREAM_REF }}-${{ github.run_id }}
           restore-keys: |
             blood-0.0.28-x86dev-
             blood-0.0.28-
-          save-always: true
       - name: Get Blood 0.0.28
         run: sh .github/scripts/get-blood.sh
       - name: Build x86 dev and mock provider turn
@@ -121,6 +126,11 @@ jobs:
             grep -E 'Maximum resident set size|Elapsed \(wall clock\)' mock-time.txt || true
           } >> mock-metrics.txt
           grep -q MOCK-OK mock-result.txt && echo MOCK-PASS | tee -a mock-metrics.txt || { echo MOCK-FAIL | tee -a mock-metrics.txt; exit 1; }
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.cache/blood
+          key: blood-0.0.28-x86dev-${{ env.UPSTREAM_REF }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
