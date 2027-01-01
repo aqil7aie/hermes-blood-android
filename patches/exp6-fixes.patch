@@ -1,3 +1,16 @@
+diff --git a/app/main.blood b/app/main.blood
+index 5c5fb25..bcc28b8 100644
+--- a/app/main.blood
++++ b/app/main.blood
+@@ -407,7 +407,7 @@ priv fn conversation(move call: hermes.cli.Invocation, args: Vec<str>) -> u8 nee
+                     hermes.net.GuardedLookup(allow), hermes.net.NamesByProxy(via.proxy.is_some()), hermes.net.PolicyFiles(profile.home),
+                     // A network of its own: over the one above, this proxy would be reached through itself.
+                     std.sys.Net.Live, hermes.net.Tunnel(hermes.net.Passage { named: hermes.web.service_hosts(), ..via.clone() }), hermes.net.ThroughLookup, hermes.net.ThroughNet,
+-                    http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: allow }), hermes.socket.Sockets.Live, hermes.browser.Rooms.Live,
++                    http.Client.Reactor(http.ClientReactorConfig { allow_http: allow, allow_private_ips: allow }), hermes.socket.Sockets.Live, hermes.browser.Rooms.Live,
+                     hermes.mcp.Pool(remote), McpPool(false), EditorLender(profile.name.clone(), start.env.clone()), ConnectionServers(start), StoreRecall(path), hermes.core.CommandGuard.AskUnlessReadOnly, hermes.prompt.Guard(turn_policy(start, keys)),
+                     hermes.plugins.Live(start.plugins), Inventory(start, skills, routes), Workers(h),
+                     hermes.safety.Approvals.Live(safety_host(start), redactor, approval_options(start)), HostYolo(h), Logins.Live(h), hermes.agent.Subagents.Live, Ledger(ledger), hermes.core.Courier.None, CronDesk.Local, WindowHost(h), TerminalJobs(terminal), Agent(start, path, folding, terminal), hermes.plugins.TurnHooks(start.plugins), HolderCheck, hermes.store.TurnLeased(path, holder, hermes.store.LeaseTiming {}), TurnsLog(if serves(call) { "tui_gateway.server" } else { "hermes_cli.chat" }), VoiceTurns(voice), Governed(start, overlays),
 diff --git a/packages/connectors/account_rpc.blood b/packages/connectors/account_rpc.blood
 index a59947d..a559257 100644
 --- a/packages/connectors/account_rpc.blood
