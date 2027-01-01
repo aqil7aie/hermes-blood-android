@@ -138,8 +138,10 @@ jobs:
           } >> mock-metrics.txt
           HERMES_HOME=/tmp/tryhome HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=testpass timeout 300 ./hermes-x86 dashboard --host 0.0.0.0 --no-open --port 9129 > dashboard.log 2>&1 &
           echo $! > dashboard.pid
-          for i in $(seq 1 60); do curl -sf -u admin:testpass http://127.0.0.1:9129/api/model/options?picker_usage=true -o model-options.json && break; sleep 2; done
-          for ep in "api/mcp/servers" "api/dashboard/plugins" "api/learning/graph" "api/profiles/default/soul"; do echo "--- $ep"; curl -s -u admin:testpass -w "\nHTTP %{http_code}\n" "http://127.0.0.1:9129/$ep" | head -c 600; echo; done | tee screens-check.txt
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:9129/login -o /dev/null && break; sleep 2; done
+          curl -s -c cookies.txt -H "Content-Type: application/json" -d '{"provider":"basic","username":"admin","password":"testpass"}' http://127.0.0.1:9129/auth/password-login -o login.json; cat login.json; echo
+          curl -sf -b cookies.txt "http://127.0.0.1:9129/api/model/options?picker_usage=true" -o model-options.json
+          for ep in "api/mcp/servers" "api/dashboard/plugins" "api/learning/graph" "api/profiles/default/soul"; do echo "--- $ep"; curl -s -b cookies.txt -w "\nHTTP %{http_code}\n" "http://127.0.0.1:9129/$ep" | head -c 600; echo; done | tee screens-check.txt
           grep -qi "not ported" screens-check.txt && { echo SCREENS-FAIL | tee -a mock-metrics.txt; cat dashboard.log; exit 1; } || echo SCREENS-PASS | tee -a mock-metrics.txt
           kill "$(cat dashboard.pid)" 2>/dev/null || true
           echo ---MODEL-OPTIONS---; cat model-options.json; echo
