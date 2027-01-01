@@ -18,7 +18,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/remote-screens.patch && grep -A2 'picker_usage only' packages/rpc/models.blood
+        run: cd src && git apply ../patches/remote-screens.patch && git apply ../patches/matrix-ownership.patch && grep -A2 'picker_usage only' packages/rpc/models.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -90,7 +90,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/remote-screens.patch && grep -A2 'picker_usage only' packages/rpc/models.blood
+        run: cd src && git apply ../patches/remote-screens.patch && git apply ../patches/matrix-ownership.patch && grep -A2 'picker_usage only' packages/rpc/models.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
