@@ -31,6 +31,13 @@ jobs:
           set -o pipefail
           export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -1)}
           echo "NDK=$ANDROID_NDK_HOME"
+          curl -fsSL -o pty.c https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/pkg/pty/pty.c
+          echo "d49b11a31f92b2b17e0d84aae87bd725e94779c72df904faa2b668bc5da3ea24  pty.c" | sha256sum -c -
+          REAL_CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          "$REAL_CC" --target=aarch64-linux-android28 -O2 -c pty.c -o pty.o
+          "$REAL_CC" --target=aarch64-linux-android28 -O2 -c .github/scripts/android-shims.c -o shims.o
+          chmod +x .github/scripts/blood-cc.sh
+          export REAL_CC SHIM_OBJ1="$PWD/pty.o" SHIM_OBJ2="$PWD/shims.o" BLOOD_CC="$PWD/.github/scripts/blood-cc.sh"
           cd src
           start=$(date +%s)
           (while true; do sleep 300; echo "PROGRESS $(date -u +%H:%M:%S) cache=$(du -sh ~/.cache/blood 2>/dev/null | cut -f1)"; free -h | head -2; ps -o pid,etime,%cpu,rss,comm -C blood,clang,ld.lld 2>/dev/null | head -20; done) & MON=$!; timeout 10000 /usr/bin/time -v "$BLOOD" build --release --opt 2 --lto off --target android-arm64 hermes.main -o ../hermes-blood-android-arm64 > ../build-android.log 2>&1 || { tail -100 ../build-android.log; exit 1; }
