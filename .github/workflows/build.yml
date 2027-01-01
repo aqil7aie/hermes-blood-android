@@ -18,7 +18,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/exp8-fixes.patch && git apply ../patches/exp9-inc.patch && git apply ../patches/exp10-inc.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/exp8-fixes.patch && git apply ../patches/exp9-inc.patch && git apply ../patches/exp10-inc.patch && git apply ../patches/exp11-inc.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -90,7 +90,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/exp8-fixes.patch && git apply ../patches/exp9-inc.patch && git apply ../patches/exp10-inc.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/exp8-fixes.patch && git apply ../patches/exp9-inc.patch && git apply ../patches/exp10-inc.patch && git apply ../patches/exp11-inc.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -190,6 +190,9 @@ jobs:
           python3 .github/scripts/chain_test.py cookies.txt "$sid" > chain-test.log 2>&1 || { cat chain-test.log; cat dashboard.log; exit 1; }
           cat chain-test.log
           grep -q CHAIN-HISTORY-PASS chain-test.log && echo CHAIN-HISTORY-PASS | tee -a mock-metrics.txt
+          python3 .github/scripts/history_test.py cookies.txt "$sid" > history-test.log 2>&1 || { cat history-test.log; cat dashboard.log; exit 1; }
+          cat history-test.log
+          grep -q HISTORY-REFRESH-PASS history-test.log && echo HISTORY-REFRESH-PASS | tee -a mock-metrics.txt
           printf 'hello file' > /tmp/hello.txt
           curl -sf -b cookies.txt -F file=@/tmp/hello.txt http://127.0.0.1:9129/api/chat/file-upload -o /tmp/file.json
           python3 -c "import json,os; d=json.load(open('/tmp/file.json')); assert os.path.isfile(d['path']), d; print('FILE-UPLOAD-PASS', d['path'])"
@@ -210,6 +213,9 @@ jobs:
           curl -sf -b cookies.txt "http://127.0.0.1:9129/api/sessions/$sid/messages?limit=50" -o /tmp/after-restart.json
           python3 -c "import json; d=json.load(open('/tmp/after-restart.json')); rows=d.get('messages') or []; assert rows, d; print('RESTART-HISTORY-PASS', len(rows))"
           echo RESTART-HISTORY-PASS | tee -a mock-metrics.txt
+          python3 .github/scripts/history_test.py cookies.txt "$sid" > history-restart.log 2>&1 || { cat history-restart.log; cat dashboard2.log; exit 1; }
+          cat history-restart.log
+          grep -q HISTORY-REFRESH-PASS history-restart.log && echo HISTORY-RESTART-PASS | tee -a mock-metrics.txt
           curl -sf -b cookies.txt "http://127.0.0.1:9129/api/memory/tree" -o /tmp/tree.json
           python3 -c "import json; d=json.load(open('/tmp/tree.json')); assert d.get('root'), d; print('MEMORY-TREE-PASS')"
           echo MEMORY-TREE-PASS | tee -a mock-metrics.txt
@@ -219,6 +225,9 @@ jobs:
           curl -sf -b cookies.txt "http://127.0.0.1:9129/api/sessions/$sid/messages?limit=50" -o /tmp/after-kill9.json
           python3 -c "import json; d=json.load(open('/tmp/after-kill9.json')); rows=d.get('messages') or []; assert rows, d; print('KILL9-HISTORY-PASS', len(rows))"
           echo KILL9-HISTORY-PASS | tee -a mock-metrics.txt
+          python3 .github/scripts/history_test.py cookies.txt "$sid" > history-kill9.log 2>&1 || { cat history-kill9.log; cat dashboard2.log; exit 1; }
+          cat history-kill9.log
+          grep -q HISTORY-REFRESH-PASS history-kill9.log && echo HISTORY-KILL9-PASS | tee -a mock-metrics.txt
           ls -l /tmp/tryhome/state*.db* || true
           kill "$(cat dashboard.pid)" 2>/dev/null || true
           kill "$(cat mock.pid)" 2>/dev/null || true
@@ -268,6 +277,9 @@ jobs:
           grep -q RESTART-HISTORY-PASS mock/mock-metrics.txt
           grep -q KILL9-HISTORY-PASS mock/mock-metrics.txt
           grep -q MEMORY-TREE-PASS mock/mock-metrics.txt
+          grep -q HISTORY-REFRESH-PASS mock/mock-metrics.txt
+          grep -q HISTORY-RESTART-PASS mock/mock-metrics.txt
+          grep -q HISTORY-KILL9-PASS mock/mock-metrics.txt
           mkdir -p pkg/hermes-blood-exp/home
           cp android/hermes-blood-android-arm64 pkg/hermes-blood-exp/hermes
           chmod +x pkg/hermes-blood-exp/hermes
@@ -295,4 +307,4 @@ jobs:
           tar -czf hermes-blood-android-arm64.tar.gz -C pkg hermes-blood-exp
           ls -lh hermes-blood-android-arm64.tar.gz
           sha256sum hermes-blood-android-arm64.tar.gz android/hermes-blood-android-arm64 | tee SHA256SUMS.txt
-          gh release create v0.2.0-exp10 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp10 sealed history, connectors renewal, native memory" --notes "Isolated experimental Android arm64 generic build. Sealed history: sticky state.db choice (never flips on busy/IO; both-files case picks more messages once and seals it), chain prefers message-holding branch, unreadable segment skipped not whole chat, WAL checkpoint on close, Kanban always WAL plus busy timeouts. Connectors: expiry-aware Nous token choice, renewal before connector calls even on Dolphin, 401 becomes clear needs-nous-auth, catalog falls back public. Native Blood memory in same binary/home: automatic recall of past sessions into turns (memory.native_recall, default on), memory delta wired, GET /api/memory/tree. Mock-checked incl. restart and kill-9 history survival. Phone proof remains on the phone." || gh release upload v0.2.0-exp10 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create v0.2.0-exp11 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp11 history refresh sealed" --notes "Isolated experimental Android arm64 generic build. History refresh sealed: one conversation chain for writing, model, display, list and REST (continuation segments after close/reopen no longer split the chat), display rows carry row_id and timestamp, end-parked transcript cursors restart the page instead of answering empty, deferred history reports its true count, REST includes compacted rows and previews tool output by characters not bytes. Mock-checked incl. continuation+compacted+Arabic tool seed, RPC resume/history/transcript and REST refresh before and after restart and kill-9. Phone proof remains on the phone." || gh release upload v0.2.0-exp11 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber

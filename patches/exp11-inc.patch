@@ -1,0 +1,192 @@
+diff -ruN '--exclude=.git' a/packages/dashboard/sessions.blood b/packages/dashboard/sessions.blood
+--- a/packages/dashboard/sessions.blood	2027-01-01 19:51:10.654770184 +0000
++++ b/packages/dashboard/sessions.blood	2027-01-01 20:49:58.551791961 +0000
+@@ -189,7 +189,7 @@
+     // A cursor over a chain or the compacted rows pages the same merged list.
+     let messages: Vec<std.json.Value> = []
+     for sid in chain {
+-        let data = db.query_params("SELECT m.* FROM messages m JOIN sessions s ON s.id=m.session_id WHERE m.session_id=? AND (s.profile_name IS NULL OR s.profile_name=?) AND (m.active=1 OR (m.compacted=1 AND ?)) ORDER BY m.id",[bsqlite.OwnedVal.text(sid),bsqlite.OwnedVal.text(r.profile()),bsqlite.OwnedVal.bool(r.flag("include_compacted"))])?
++        let data = db.query_params("SELECT m.* FROM messages m WHERE m.session_id=? AND (m.active=1 OR m.compacted=1) ORDER BY m.id",[bsqlite.OwnedVal.text(sid)])?
+         for i in 0..data.len() {
+             let item = columns(data,i,"message").done()
+             if hermes.core.text_at(item,"role")==.Some("tool") && (r.query.contains("tool_preview_chars") || r.flag("omit_tool_outputs")) {
+@@ -199,10 +199,10 @@
+                 hermes.core.each_field(item) { k, v => row.put(k, v.clone()) }
+                 let body = hermes.core.text_or(item,"content","")
+                 let keep = if r.flag("omit_tool_outputs") { 0 } else { std.num.parse_u64(r.param("tool_preview_chars")) ?? 0 }
+-                let shown = if body.len() > keep { body[0..keep].clone() } else { body.clone() }
++                let shown = hermes.store.take_chars(body, keep)
+                 row.text("content",shown)
+                 row.text("text",shown)
+-                row.flag("tool_output_truncated",body.len() > keep)
++                row.flag("tool_output_truncated",shown.len() < body.len())
+                 messages.push(row.done())
+                 continue
+             }
+@@ -249,10 +249,15 @@
+             }
+         }
+         if pos>0 {
++            let held = count
+             while count>0 && (hermes.core.uint_at(messages[count-1],"id") ?? 0)>=pos { count-=1 }
++            // A once-valid cursor older than every current row (after a
++            // rewrite) must not answer an empty history either.
++            if count==0 && held>0 { count = held }
+         }
+     }
+     let offset = std.num.min(count,std.num.parse_u64(r.param("offset")) ?? 0)
++    if offset>0 && offset>=count && count>0 && !before { offset = count-std.num.min(count,std.num.clamp(std.num.parse_u64(r.param("limit")) ?? 500,1,500)) }
+     let latest = order=="latest" && !around
+     let page = hermes.core.Obj.new()
+     if around {
+diff -ruN '--exclude=.git' a/packages/rpc/edits.blood b/packages/rpc/edits.blood
+--- a/packages/rpc/edits.blood	2027-01-01 18:45:09.350762660 +0000
++++ b/packages/rpc/edits.blood	2027-01-01 20:49:53.102951379 +0000
+@@ -369,7 +369,9 @@
+         }
+     }
+     for n in 0..messages.len() {
+-        if ids[n] == 0 { out.push(messages[n].clone()) }
++        // A row that already knows its id keeps it; text matching is only
++        // for rows that arrived without one.
++        if ids[n] == 0 || hermes.core.uint_at(messages[n], "row_id") is .Some(_) { out.push(messages[n].clone()) }
+         else { out.push(hermes.config.with_field(messages[n], "row_id", std.json.Value.from_u64(ids[n]))) }
+     }
+     out
+diff -ruN '--exclude=.git' a/packages/rpc/sessions.blood b/packages/rpc/sessions.blood
+--- a/packages/rpc/sessions.blood	2027-01-01 18:45:23.269395227 +0000
++++ b/packages/rpc/sessions.blood	2027-01-01 20:49:53.103634223 +0000
+@@ -133,12 +133,15 @@
+     let subscription = random_id()?
+     loop (tries: u64 = 1) {
+         let fence = change(h) { mut s => match s.session(id) { .Some(i) => s.sessions[i].durable_seq, .None => 0 } }
+-        let rows: Vec<std.json.Value> = if omit { [] } else { transcript(id)? }
++        // Even a deferred history reports its true count: a stale zero
++        // told the remote there was nothing to fetch on reopen.
++        let held = transcript(id)?
++        let rows: Vec<std.json.Value> = if omit { [] } else { held.clone() }
+         let now = unix_now()
+         let snapshot: Option<std.json.Value> = change(h) { mut s =>
+             let .Some(i) = s.session(id) else { return .Some(.Null) }
+             if s.sessions[i].durable_seq != fence && tries < 8 { return .None }
+-            if !omit { s.sessions[i].card.messages = rows.len() }
++            s.sessions[i].card.messages = held.len()
+             s.watch(i, client, subscription)
+             .Some(snapshot_of(s, i, rows, omit, subscription, now))
+         }
+@@ -234,12 +237,19 @@
+     with_session(h, params) { mut s, i => .Ok(stats_json(s.sessions[i], calls)) }?
+ }
+ 
+-priv fn history(h: Host, params: std.json.Value) -> std.json.Value needs { hermes.core.Journal } fails { Refusal } {
++priv fn history(h: Host, params: std.json.Value) -> std.json.Value needs { hermes.core.Journal, hermes.core.SessionBook } fails { Refusal } {
+     // A stored conversation answers its history even when no live session
+     // holds it: refusing here left the remote with an empty chat on refresh.
+-    let id = session_id_of(params)
+-    if id.is_empty() { fail refused("invalid_params") }
+-    let rows = transcript(id)?
++    let wanted = session_id_of(params)
++    if wanted.is_empty() { fail refused("invalid_params") }
++    // A title names the same chat resume would open; answering it with an
++    // empty history is the refresh failure the remote cannot read.
++    let id = match h.card(wanted) {
++        .Some(c) => c.id,
++        .None => match hermes.core.SessionBook.find(wanted) { .Some(c) => c.id, .None => wanted.clone() },
++    }
++    let rows = transcript(id.clone())?
++    if rows.is_empty() && h.card(id).is_none() { fail refused("not_found") }
+     let o = hermes.core.Obj.new()
+     o.uint("count", rows.len())
+     o.list("messages", numbered(rows, known_rows(h, id)))
+@@ -262,8 +272,10 @@
+     if limit == 0 || limit > 500 || (hermes.core.at(params, "limit") is .Some(_) && hermes.core.uint_at(params, "limit") is .None) {
+         fail refused("invalid_params")
+     }
+-    let known = h.card(id).is_some() || hermes.core.SessionBook.find(id).is_some()
+-    if !known { fail refused("not_found") }
++    let id = match h.card(id) {
++        .Some(c) => c.id,
++        .None => match hermes.core.SessionBook.find(id) { .Some(c) => c.id, .None => fail refused("not_found") },
++    }
+ 
+     // A cursor is `order:n:mark`: `n` rows lie before it, and `mark` tells whether they are still the same.
+     let held: Option<(u64, str)> = match hermes.core.text_at(params, "cursor") {
+@@ -291,7 +303,12 @@
+     let reset = false
+     let from: Option<u64> = .None
+     if held is .Some((n, mark)) {
+-        if n <= total && rows_mark(display, n) == mark { from = .Some(n) } else { reset = true }
++        // A cursor parked at the very end (saved by an older build or a
++        // poll across a restart) must restart the page, not answer an
++        // empty one the client reads at index -1.
++        let at_end = total > 0 && ((order == "oldest" && n == total) || (order == "latest" && n == 0))
++        if at_end { reset = true }
++        else if n <= total && rows_mark(display, n) == mark { from = .Some(n) } else { reset = true }
+     }
+     let page: Vec<std.json.Value> = []
+     let next_cursor: Option<str> = .None
+diff -ruN '--exclude=.git' a/packages/store/journal.blood b/packages/store/journal.blood
+--- a/packages/store/journal.blood	2027-01-01 19:51:07.882995406 +0000
++++ b/packages/store/journal.blood	2027-01-01 20:49:41.285486353 +0000
+@@ -92,7 +92,15 @@
+                 let found: Option<TranscriptPage> = try read_transcript(mut db, segment, TranscriptRead { limit: 100000, include_lineage: false })
+                 if found is .Some(page) {
+                     read_any = true
+-                    for stored in page.messages { out.push(stored.message.clone()) }
++                    for stored in page.messages {
++                        // The row identity and time ride with the message:
++                        // dropping them left a reopened chat with rows the
++                        // remote could not place, so it showed none of them.
++                        let shown = stored.message.clone()
++                        shown.carry.push(("row_id", std.json.Value.from_i64(stored.row)))
++                        shown.carry.push(("timestamp", std.json.Value.from_f64(stored.timestamp)))
++                        out.push(shown)
++                    }
+                 } else {
+                     std.sys.Stdio.eprintln("Skipping unreadable conversation segment $segment; showing the rest of the saved conversation.")
+                 }
+diff -ruN '--exclude=.git' a/packages/store/lineage.blood b/packages/store/lineage.blood
+--- a/packages/store/lineage.blood	2027-01-01 19:51:04.949995415 +0000
++++ b/packages/store/lineage.blood	2027-01-01 20:49:38.446152004 +0000
+@@ -6,34 +6,14 @@
+         hermes.core.text_at(v, "_branched_from").is_some() || hermes.core.text_at(v, "_reset_from").is_some()
+ }
+ 
+-/// Compression is the only parent edge that joins two segments of one conversation.
++/// One conversation, one chain: every reader and writer of a chat walks
++/// the same segments. This used to cross only compression edges and pick
++/// the oldest child, while the model and display reads crossed every
++/// continuation edge and preferred the line holding messages -- so after
++/// a close/reopen created a continuation segment, Hermes remembered the
++/// chat and the remote showed it empty. lineage is that same walk now.
+ pub fn lineage(mut db: bsqlite.Database, id: str) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+-    let root = id.clone()
+-    let seen = Set.new<str>()
+-    while seen.insert(root.clone()) {
+-        let p = db.query_params("""
+-            SELECT p.id,c.model_config FROM sessions c JOIN sessions p ON p.id=c.parent_session_id
+-            WHERE c.id=? AND p.end_reason='compression'
+-            """, [bsqlite.OwnedVal.text(root)])?
+-        if p.is_empty() || forked(p.rows[0].vals[1]) { break }
+-        root = p.rows[0].vals[0].as_str() ?? ""
+-    }
+-    let ids: Vec<str> = []
+-    let visited = Set.new<str>()
+-    while visited.insert(root.clone()) {
+-        let row = db.query_params("SELECT end_reason FROM sessions WHERE id=?", [bsqlite.OwnedVal.text(root)])?
+-        if row.is_empty() { break }
+-        ids.push(root.clone())
+-        if row.rows[0].vals[0].as_str() != .Some("compression") { break }
+-        let children = db.query_params("SELECT id,model_config FROM sessions WHERE parent_session_id=? ORDER BY started_at", [bsqlite.OwnedVal.text(root)])?
+-        for child in children.rows {
+-            if !forked(child.vals[1]) {
+-                root = child.vals[0].as_str() ?? ""
+-                break
+-            }
+-        }
+-    }
+-    ids
++    conversation_chain(mut db, id)
+ }
+ 
+ /// Where a turn that had to wait goes on: the live tip of a compressed conversation, then the deepest later

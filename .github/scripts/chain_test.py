@@ -14,6 +14,8 @@ db.execute("INSERT INTO messages(session_id,role,content,timestamp,active,compac
            (sid, "assistant", "CHAIN-COMPACTED-TEXT", now - 10))
 db.execute("INSERT INTO messages(session_id,role,content,timestamp,active,compacted) VALUES(?,?,?,?,1,0)",
            (child, "bogus-role", "CHAIN-BAD-TEXT", now + 1))
+db.execute("INSERT INTO messages(session_id,role,content,timestamp,active,compacted) VALUES(?,?,?,?,1,0)",
+           (child, "tool", "CHAIN-TOOL-\u0639\u0631\u0628\u064a-\u0646\u0635-\u0637\u0648\u064a\u0644", now + 2))
 db.commit(); db.close()
 ws = Ws(cookie_header(cookies))
 history = ws.call("session.history", {"session_id": sid})
