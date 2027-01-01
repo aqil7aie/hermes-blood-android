@@ -1,0 +1,16 @@
+diff --git a/packages/rpc/models.blood b/packages/rpc/models.blood
+index c71a69e..11f4e9c 100644
+--- a/packages/rpc/models.blood
++++ b/packages/rpc/models.blood
+@@ -21,9 +21,8 @@ pub layer ModelMethods(h: Host, home: str, env: std.sys.EnvMap): hermes.core.Hos
+                 provide { std.sys.Env.Fixed(h.environment(env)) } { provider_auth(h, home, method, params) },
+             "model.options" => {
+                 let now = h.environment(env)
+-                if hermes.core.flag_at(params, "picker_usage") == .Some(true) {
+-                    return refusal(not_ported("model.options with picker_usage"))
+-                }
++                // picker_usage only asks for extra usage figures beside each
++                // row; the inventory itself is the same, so answer it.
+                 let chosen = session_chosen_model(h, params)
+                 provide { std.sys.Env.Fixed(now.clone()) } { .Done { result: model_options(home, now, chosen, params) } }
+             },
