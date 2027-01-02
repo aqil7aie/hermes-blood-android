@@ -6,7 +6,7 @@ TOKEN=$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$DIR/home/.env" 2>/dev/null | head -
 if [ -z "$TOKEN" ]; then echo "TELEGRAM-CHECK-FAIL no token in home/.env"; exit 1; fi
 echo "token present: yes"
 grep -q '^TELEGRAM_ALLOWED_USERS=' "$DIR/home/.env" && echo "allowed users: set" || echo "allowed users: blank (pairing code)"
-BRIDGE=$(sed -n 's/.*base_url:[ ]*//p' "$DIR/home/config.yaml" | grep -i 'workers\|telegram\|127' | head -1)
+BRIDGE=$(awk '/telegram:/{f=1} f && /base_url:/{sub(/.*base_url:[ ]*/,""); print; exit}' "$DIR/home/config.yaml")
 [ -n "$BRIDGE" ] || BRIDGE=https://hermes-bridge.aqil7aie.workers.dev
 echo "bridge: $BRIDGE"
 RESP=$(curl -sS -m 20 "$BRIDGE/bot$TOKEN/getMe" 2>&1 || echo CURL-FAIL)
