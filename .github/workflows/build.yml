@@ -47,7 +47,9 @@ jobs:
           "$REAL_CC" --target=aarch64-linux-android28 -O2 -c pty.c -o pty.o
           "$REAL_CC" --target=aarch64-linux-android28 -O2 -c .github/scripts/android-shims.c -o shims.o
           chmod +x .github/scripts/blood-cc.sh
-          export REAL_CC SHIM_OBJ1="$PWD/pty.o" SHIM_OBJ2="$PWD/shims.o" BLOOD_CC="$PWD/.github/scripts/blood-cc.sh"
+          export REAL_CC SHIM_OBJ1="$PWD/pty.o" SHIM_OBJ2="$PWD/shims.o"
+          ln -sf "$PWD/.github/scripts/blood-cc.sh" "$PWD/my-clang" && chmod +x "$PWD/my-clang"
+          export BLOOD_CC="$PWD/my-clang"
           cd src
           start=$(date +%s)
           (while true; do sleep 300; echo "PROGRESS $(date -u +%H:%M:%S) cache=$(du -sh ~/.cache/blood 2>/dev/null | cut -f1)"; free -h | head -2; ps -o pid,etime,%cpu,rss,comm -C blood,clang,ld.lld 2>/dev/null | head -20; done) & MON=$!; timeout 10000 /usr/bin/time -v "$BLOOD" build --release --opt s --lto thin --target android-arm64 hermes.main -o ../hermes-blood-android-arm64 > ../build-android.log 2>&1 || { tail -100 ../build-android.log; exit 1; }
