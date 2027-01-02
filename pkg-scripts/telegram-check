@@ -1,0 +1,20 @@
+#!/bin/sh
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+echo "== config =="
+grep -A8 -i 'telegram' "$DIR/home/config.yaml" 2>/dev/null || echo "no telegram block in config.yaml"
+TOKEN=$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$DIR/home/.env" 2>/dev/null | head -1)
+if [ -z "$TOKEN" ]; then echo "TELEGRAM-CHECK-FAIL no token in home/.env"; exit 1; fi
+echo "token present: yes"
+grep -q '^TELEGRAM_ALLOWED_USERS=' "$DIR/home/.env" && echo "allowed users: set" || echo "allowed users: blank (pairing code)"
+BRIDGE=$(sed -n 's/.*base_url:[ ]*//p' "$DIR/home/config.yaml" | grep -i 'workers\|telegram\|127' | head -1)
+[ -n "$BRIDGE" ] || BRIDGE=https://hermes-bridge.aqil7aie.workers.dev
+echo "bridge: $BRIDGE"
+RESP=$(curl -sS -m 20 "$BRIDGE/bot$TOKEN/getMe" 2>&1 || echo CURL-FAIL)
+case "$RESP" in
+  *'"ok":true'*|*'"ok": true'*) echo "getMe: OK $RESP" | cut -c1-160 ;;
+  * ) echo "TELEGRAM-CHECK-FAIL getMe: $RESP" ;;
+esac
+echo "== processes =="
+ps aux 2>/dev/null | grep '[h]ermes' || echo "no hermes process"
+echo "== gateway log tail =="
+tail -30 "$DIR/home/logs/gateway.log" 2>/dev/null || echo "no gateway log yet (start not run?)"

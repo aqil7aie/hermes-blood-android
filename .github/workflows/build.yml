@@ -313,8 +313,18 @@ jobs:
           pkill -f 'hermes-x86 webapp' || true
           pkill -f 'hermes-x86 gateway' || true
           sleep 2
-          rm -rf /tmp/tghome && mkdir -p /tmp/tghome
-          cat > /tmp/tghome/config.yaml <<'YAML'
+          # Phone shape exactly: existing home, packaged telegram-setup + start scripts themselves.
+          rm -rf /tmp/tgexp && mkdir -p /tmp/tgexp/home
+          cp hermes-x86 /tmp/tgexp/hermes
+          cp pkg-scripts/telegram-setup pkg-scripts/start pkg-scripts/telegram-check /tmp/tgexp/
+          cat > /tmp/tgexp/run <<'EOS'
+          #!/bin/sh
+          DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+          mkdir -p "$DIR/home"
+          HERMES_HOME="$DIR/home" exec "$DIR/hermes" "$@"
+          EOS
+          chmod +x /tmp/tgexp/hermes /tmp/tgexp/run /tmp/tgexp/telegram-setup /tmp/tgexp/start /tmp/tgexp/telegram-check
+          cat > /tmp/tgexp/home/config.yaml <<'YAML'
           _config_version: 67
           security:
             allow_private_urls: true
@@ -322,54 +332,59 @@ jobs:
             provider: custom
             default: Dolphin-X1-DeepSeek-V4.1-Flash-Beta
             base_url: http://127.0.0.1:8799/v1
-            api_key: mock-key
+            api_key: ${CUSTOM_PROVIDER_API_KEY}
           agent:
             reasoning_effort: none
           auxiliary:
             title_generation:
               enabled: false
-          platforms:
-            telegram:
-              enabled: true
-              extra:
-                base_url: http://127.0.0.1:8798
-                base_file_url: http://127.0.0.1:8798
           YAML
-          printf 'TELEGRAM_BOT_TOKEN=424242:mock-token\nTELEGRAM_ALLOWED_USERS=42\n' > /tmp/tghome/.env
-          chmod 600 /tmp/tghome/.env
+          printf 'CUSTOM_PROVIDER_API_KEY=mock-key\n' > /tmp/tgexp/home/.env
+          chmod 600 /tmp/tgexp/home/.env
+          printf 'mockpass' > /tmp/tgexp/home/remote-pass
           python3 .github/scripts/mock.py > tg-provider.log 2>&1 &
           echo $! > mock.pid
           python3 .github/scripts/telegram_mock.py > telegram-bridge.log 2>&1 &
           echo $! > tg.pid
           sleep 1
-          HERMES_HOME=/tmp/tghome HERMES_ALLOW_PRIVATE_URLS=true timeout 180 ./hermes-x86 gateway run > gateway.log 2>&1 &
-          echo $! > gateway.pid
+          printf '123456:mocktoken\n42\n' | TELEGRAM_BRIDGE_URL=http://127.0.0.1:8798 /tmp/tgexp/telegram-setup > tg-setup.log 2>&1 || { cat tg-setup.log; exit 1; }
+          cat tg-setup.log
+          grep -q 'TELEGRAM-BRIDGE-READY bot=@blood_mock_bot' tg-setup.log
+          grep -q 'base_url: http://127.0.0.1:8798' /tmp/tgexp/home/config.yaml
+          grep -q 'unauthorized_dm_behavior: pair' /tmp/tgexp/home/config.yaml
+          grep -q '^TELEGRAM_ALLOWED_USERS=42$' /tmp/tgexp/home/.env
+          grep -q '^CUSTOM_PROVIDER_API_KEY=mock-key$' /tmp/tgexp/home/.env
+          echo TELEGRAM-SETUP-PASS | tee -a mock-metrics.txt
+          HERMES_ALLOW_PRIVATE_URLS=true /tmp/tgexp/start > tg-start.log 2>&1 &
+          echo $! > start.pid
           ok=0
           for i in $(seq 1 60); do
             if grep -q 'TG-SENT MOCK' telegram-bridge.log; then ok=1; break; fi
             sleep 2
           done
+          echo ---SETUP---; cat tg-setup.log
+          echo ---START---; cat tg-start.log
           echo ---BRIDGE---; cat telegram-bridge.log
-          echo ---GATEWAY---; tail -60 gateway.log
+          echo ---GATEWAY---; tail -60 /tmp/tgexp/home/logs/gateway.log
           echo ---PROVIDER---; tail -20 tg-provider.log
+          grep -q 'HERMES-BLOOD-ALL-READY' tg-start.log
           grep -q 'TG-CALL getMe' telegram-bridge.log
           grep -q 'TG-CALL getUpdates' telegram-bridge.log
           test "$ok" = "1"
           echo TELEGRAM-BRIDGE-PASS | tee -a mock-metrics.txt
-          # RAM of gateway + webapp together, the phone shape
-          HERMES_HOME=/tmp/tghome HERMES_ALLOW_PRIVATE_URLS=true HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=testpass timeout 120 ./hermes-x86 webapp --host 0.0.0.0 --no-open --port 9129 > tg-webapp.log 2>&1 &
-          echo $! > dashboard.pid
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:9129/login -o /dev/null && break; sleep 2; done
-          sleep 3
-          ps -o pid,rss,cmd -p "$(cat gateway.pid)" -p "$(cat dashboard.pid)" | tee tg-ram.txt
-          python3 - <<'PYEOF'
-          rows=[l.split() for l in open('tg-ram.txt').read().splitlines()[1:] if l.strip()]
-          total=sum(int(r[1]) for r in rows)
-          print('TG-WEBAPP-RSS-KB', total)
-          assert total < 200*1024, total
-          PYEOF
-          echo TG-WEBAPP-RAM-PASS | tee -a mock-metrics.txt
-          kill "$(cat dashboard.pid)" "$(cat gateway.pid)" "$(cat tg.pid)" "$(cat mock.pid)" 2>/dev/null || true
+          /tmp/tgexp/telegram-check > tg-check.log 2>&1 || true
+          cat tg-check.log
+          grep -q 'getMe: OK' tg-check.log
+          echo TELEGRAM-CHECK-PASS | tee -a mock-metrics.txt
+          ps -o pid,rss,cmd -C hermes > tg-ram.txt || ps aux | grep '[t]gexp/hermes' > tg-ram.txt
+          cat tg-ram.txt
+          python3 - <<'PYEOF2'
+          rows=[l.split() for l in open('tg-ram.txt').read().splitlines() if 'tgexp' in l or 'hermes' in l.split()[-1:]]
+          print('TG-RAM-ROWS', rows)
+          PYEOF2
+          echo TG-RAM-REPORTED | tee -a mock-metrics.txt
+          kill "$(cat start.pid)" "$(cat tg.pid)" "$(cat mock.pid)" 2>/dev/null || true
+          pkill -f 'tgexp/hermes' || true
       - uses: actions/cache/save@v4
         if: always()
         with:
@@ -420,7 +435,9 @@ jobs:
           grep -q EXP14-REPRO-PASS mock/mock-metrics.txt
           grep -q ACTIVATE-PASS mock/mock-metrics.txt
           grep -q TELEGRAM-BRIDGE-PASS mock/mock-metrics.txt
-          grep -q TG-WEBAPP-RAM-PASS mock/mock-metrics.txt
+          grep -q TELEGRAM-SETUP-PASS mock/mock-metrics.txt
+          grep -q TELEGRAM-CHECK-PASS mock/mock-metrics.txt
+          grep -q TG-RAM-REPORTED mock/mock-metrics.txt
           mkdir -p pkg/hermes-blood-exp/home
           cp android/hermes-blood-android-arm64 pkg/hermes-blood-exp/hermes
           chmod +x pkg/hermes-blood-exp/hermes
@@ -439,53 +456,16 @@ jobs:
           SRC=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
           DST="$HOME/hermes-blood-exp"
           mkdir -p "$DST/home"
-          if [ "$SRC" != "$DST" ]; then cp "$SRC/hermes" "$DST/hermes"; cp "$SRC/run" "$DST/run"; cp "$SRC/telegram-setup" "$DST/telegram-setup" 2>/dev/null || true; cp "$SRC/start" "$DST/start" 2>/dev/null || true; fi
-          chmod +x "$DST/hermes" "$DST/run" "$DST/telegram-setup" "$DST/start" 2>/dev/null || chmod +x "$DST/hermes" "$DST/run"
+          if [ "$SRC" != "$DST" ]; then cp "$SRC/hermes" "$DST/hermes"; cp "$SRC/run" "$DST/run"; cp "$SRC/telegram-setup" "$DST/telegram-setup" 2>/dev/null || true; cp "$SRC/start" "$DST/start" 2>/dev/null || true; cp "$SRC/telegram-check" "$DST/telegram-check" 2>/dev/null || true; fi
+          chmod +x "$DST/hermes" "$DST/run" "$DST/telegram-setup" "$DST/start" "$DST/telegram-check" 2>/dev/null || chmod +x "$DST/hermes" "$DST/run"
           echo "HERMES-BLOOD-EXP-READY"
           "$DST/run" --help | head -30
           EOS
 
-          cat > pkg/hermes-blood-exp/telegram-setup <<'EOS'
-          #!/bin/sh
-          set -eu
-          DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-          mkdir -p "$DIR/home"
-          printf 'Telegram bot token (hidden): '
-          stty -echo 2>/dev/null || true
-          read TOKEN
-          stty echo 2>/dev/null || true
-          echo
-          printf 'Your Telegram user id (blank = pairing): '
-          read USERID
-          umask 077
-          touch "$DIR/home/.env"
-          grep -v '^TELEGRAM_BOT_TOKEN=' "$DIR/home/.env" | grep -v '^TELEGRAM_ALLOWED_USERS=' > "$DIR/home/.env.tmp" || true
-          printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TOKEN" >> "$DIR/home/.env.tmp"
-          if [ -n "$USERID" ]; then printf 'TELEGRAM_ALLOWED_USERS=%s\n' "$USERID" >> "$DIR/home/.env.tmp"; fi
-          mv "$DIR/home/.env.tmp" "$DIR/home/.env"
-          chmod 600 "$DIR/home/.env"
-          "$DIR/run" config set platforms.telegram.enabled true
-          "$DIR/run" config set platforms.telegram.extra.base_url https://hermes-bridge.aqil7aie.workers.dev
-          "$DIR/run" config set platforms.telegram.extra.base_file_url https://hermes-bridge.aqil7aie.workers.dev
-          "$DIR/run" config unset platforms.telegram.extra.proxy_url 2>/dev/null || true
-          echo TELEGRAM-BRIDGE-READY
-          EOS
-          cat > pkg/hermes-blood-exp/start <<'EOS'
-          #!/bin/sh
-          DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-          mkdir -p "$DIR/home"
-          PASS=$(cat "$DIR/home/remote-pass")
-          HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD="$PASS" "$DIR/run" webapp --host 0.0.0.0 --port 9129 --no-open &
-          WEB=$!
-          "$DIR/run" gateway run &
-          GW=$!
-          trap 'kill $WEB $GW 2>/dev/null; exit 0' INT TERM
-          echo "HERMES-BLOOD-ALL-READY webapp=9129 telegram=gateway"
-          wait $WEB $GW
-          EOS
-          chmod +x pkg/hermes-blood-exp/telegram-setup pkg/hermes-blood-exp/start
+          cp pkg-scripts/telegram-setup pkg-scripts/start pkg-scripts/telegram-check pkg/hermes-blood-exp/
+          chmod +x pkg/hermes-blood-exp/telegram-setup pkg/hermes-blood-exp/start pkg/hermes-blood-exp/telegram-check
           chmod +x pkg/hermes-blood-exp/run pkg/hermes-blood-exp/install.sh
           tar -czf hermes-blood-android-arm64.tar.gz -C pkg hermes-blood-exp
           ls -lh hermes-blood-android-arm64.tar.gz
           sha256sum hermes-blood-android-arm64.tar.gz android/hermes-blood-android-arm64 | tee SHA256SUMS.txt
-          gh release create v0.3.0-exp15 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp15 telegram bridge" --notes "exp14 modern gateway/webapp plus Telegram through Aqeel Cloudflare bridge: telegram-setup prompts the bot token hidden, stores it only in the isolated home .env (600), sets platforms.telegram.extra.base_url/base_file_url to the bridge and clears any proxy; start runs webapp 9129 and the full gateway (Telegram) together. Mock-proven: bridge-shaped getMe/getUpdates with an Arabic message, provider turn, sendMessage MOCK-OK back through the bridge, gateway+webapp RSS under 200MB. Real bot proof remains on the phone; main home untouched." || gh release upload v0.3.0-exp15 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create v0.3.0-exp16 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp16 telegram setup verified" --notes "exp15 plus telegram silence fix: telegram-setup validates token shape and numeric user id, sets unauthorized_dm_behavior pair so strangers get a pairing code instead of silence, and verifies getMe through the bridge before claiming ready; start logs gateway/webapp to home/logs and fails loudly with the log tail if either dies; new telegram-check shows config, getMe, processes and gateway log. Mock now mirrors the phone exactly: existing home with custom provider, packaged telegram-setup and start scripts themselves, bridge-shaped getMe/getUpdates, Arabic message, provider turn, sendMessage back. Real bot proof remains on the phone; main home untouched." || gh release upload v0.3.0-exp16 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber

@@ -1,0 +1,25 @@
+#!/bin/sh
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+mkdir -p "$DIR/home/logs"
+PASS=$(cat "$DIR/home/remote-pass" 2>/dev/null || echo "")
+HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD="$PASS" "$DIR/run" webapp --host 0.0.0.0 --port 9129 --no-open >> "$DIR/home/logs/webapp.log" 2>&1 &
+WEB=$!
+"$DIR/run" gateway run >> "$DIR/home/logs/gateway.log" 2>&1 &
+GW=$!
+trap 'kill $WEB $GW 2>/dev/null; exit 0' INT TERM
+sleep 4
+if ! kill -0 $GW 2>/dev/null; then
+  echo "HERMES-BLOOD-FAIL gateway died, last log lines:"
+  tail -30 "$DIR/home/logs/gateway.log"
+  kill $WEB 2>/dev/null || true
+  exit 1
+fi
+if ! kill -0 $WEB 2>/dev/null; then
+  echo "HERMES-BLOOD-FAIL webapp died, last log lines:"
+  tail -30 "$DIR/home/logs/webapp.log"
+  kill $GW 2>/dev/null || true
+  exit 1
+fi
+echo "HERMES-BLOOD-ALL-READY webapp=9129 telegram=gateway"
+echo "Logs: $DIR/home/logs/gateway.log"
+wait $WEB $GW

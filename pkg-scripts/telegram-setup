@@ -1,0 +1,49 @@
+#!/bin/sh
+set -eu
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+mkdir -p "$DIR/home"
+BRIDGE=${TELEGRAM_BRIDGE_URL:-https://hermes-bridge.aqil7aie.workers.dev}
+printf 'Telegram bot token (hidden): '
+stty -echo 2>/dev/null || true
+read TOKEN
+stty echo 2>/dev/null || true
+echo
+TOKEN=$(printf '%s' "$TOKEN" | tr -d ' \t\r\n')
+case "$TOKEN" in
+  *:* ) ;;
+  * ) echo "TELEGRAM-SETUP-FAIL token shape wrong (want digits:letters)"; exit 1 ;;
+esac
+printf 'Your Telegram user id, numbers only (blank = pairing code): '
+read USERID
+USERID=$(printf '%s' "$USERID" | tr -d ' \t\r\n@')
+case "$USERID" in
+  ''|*[!0-9]* )
+    if [ -n "$USERID" ]; then echo "TELEGRAM-SETUP-FAIL user id must be numbers only, not a username; nothing saved"; exit 1; fi ;;
+esac
+umask 077
+touch "$DIR/home/.env"
+grep -v '^TELEGRAM_BOT_TOKEN=' "$DIR/home/.env" | grep -v '^TELEGRAM_ALLOWED_USERS=' > "$DIR/home/.env.tmp" || true
+printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TOKEN" >> "$DIR/home/.env.tmp"
+if [ -n "$USERID" ]; then printf 'TELEGRAM_ALLOWED_USERS=%s\n' "$USERID" >> "$DIR/home/.env.tmp"; fi
+mv "$DIR/home/.env.tmp" "$DIR/home/.env"
+chmod 600 "$DIR/home/.env"
+"$DIR/run" config set platforms.telegram.enabled true
+"$DIR/run" config set platforms.telegram.extra.base_url "$BRIDGE"
+"$DIR/run" config set platforms.telegram.extra.base_file_url "$BRIDGE"
+"$DIR/run" config set platforms.telegram.extra.unauthorized_dm_behavior pair
+"$DIR/run" config unset platforms.telegram.extra.proxy_url 2>/dev/null || true
+# Prove the bridge and token now, not in silence later.
+if command -v curl >/dev/null 2>&1; then
+  RESP=$(curl -sS -m 20 "$BRIDGE/bot$TOKEN/getMe" 2>/dev/null || echo CURL-FAIL)
+  case "$RESP" in
+    *'"ok":true'*|*'"ok": true'*)
+      NAME=$(printf '%s' "$RESP" | sed -n 's/.*"username"[ ]*:[ ]*"\([^"]*\)".*/\1/p')
+      echo "TELEGRAM-BRIDGE-READY bot=@$NAME" ;;
+    * )
+      echo "TELEGRAM-SETUP-FAIL bridge/token check failed: $RESP"
+      echo "Config was saved; fix the token or bridge, then run telegram-setup again."
+      exit 1 ;;
+  esac
+else
+  echo "TELEGRAM-BRIDGE-READY (curl missing, token not verified)"
+fi
