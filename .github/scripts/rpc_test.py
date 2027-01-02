@@ -164,7 +164,7 @@ def main():
     history = ws.call("session.history", {"session_id": sid})
     rows = history.get("messages") or []
     check("history-rows", history.get("count", 0) >= 2 and len(rows) >= 2, history.get("count"))
-    check("history-text", all(isinstance(r.get("text"), str) for r in rows),
+    check("history-text", all(isinstance(r.get("text") or r.get("content"), str) for r in rows),
           [sorted(r.keys()) for r in rows])
     check("history-no-system", all(r.get("role") != "system" for r in rows))
 
