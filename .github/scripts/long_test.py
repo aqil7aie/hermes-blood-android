@@ -10,12 +10,19 @@ home = os.environ.get("REPRO_HOME", "/tmp/reprohome")
 sid = "long-history-exp17"
 N = 1200
 now = time.time()
-for name in (("state.db", "state.blood.db") if os.environ.get("LONG_SEED","1")=="1" else ()):
-    path = os.path.join(home, name)
+candidates = []
+if os.environ.get("LONG_SEED","1")=="1":
+    import glob
+    for pat in (os.path.join(home,"state*.db"), "/tmp/**/state*.db",
+                os.path.expanduser("~/.hermes/**/state*.db")):
+        candidates += glob.glob(pat, recursive=True)
+for path in sorted(set(candidates)):
     if not os.path.exists(path) or os.path.getsize(path) == 0:
         continue
     db = sqlite3.connect(path, timeout=30)
     try:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
+            continue
         db.execute("DELETE FROM messages WHERE session_id=?", (sid,))
         db.execute("INSERT OR REPLACE INTO sessions(id,source,started_at) VALUES(?,?,?)",
                    (sid, "cli", now))
@@ -28,7 +35,7 @@ for name in (("state.db", "state.blood.db") if os.environ.get("LONG_SEED","1")==
             "INSERT INTO messages(session_id,role,content,timestamp,active,compacted) "
             "VALUES(?,?,?,?,?,?)", rows)
         db.commit()
-        print("seeded", name, N, flush=True)
+        print("seeded", path, N, flush=True)
     finally:
         db.close()
 

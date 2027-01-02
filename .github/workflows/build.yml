@@ -307,7 +307,7 @@ jobs:
           LONG_SEED_ONLY=1 REPRO_HOME=/tmp/reprohome python3 .github/scripts/long_test.py cookies.txt
           start_dash
           LONG_SEED=0 REPRO_HOME=/tmp/reprohome python3 .github/scripts/long_test.py cookies.txt 2>&1 | tee long-test.log
-          grep -q LONG-HISTORY-PASS long-test.log && echo LONG-HISTORY-PASS | tee -a mock-metrics.txt
+          grep -q LONG-HISTORY-PASS long-test.log || { echo LONG-HISTORY-FAILED; cat long-test.log; exit 1; }; echo LONG-HISTORY-PASS | tee -a mock-metrics.txt
           kill "$(cat dashboard.pid)" 2>/dev/null || true
           echo ---MOCK-TOOLS---; cat mock-tools.log
           echo ---DASHBOARD---; tail -40 repro-dashboard.log
