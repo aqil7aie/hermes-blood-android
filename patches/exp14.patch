@@ -1355,7 +1355,7 @@ index 4111e96..409e818 100644
  
                  let _ = say(mut p, id, "clarify", "two")?
 diff --git a/packages/rpc/sessions.blood b/packages/rpc/sessions.blood
-index 640dbb3..e3bf25d 100644
+index 640dbb3..bd14510 100644
 --- a/packages/rpc/sessions.blood
 +++ b/packages/rpc/sessions.blood
 @@ -33,7 +33,7 @@ priv fn create(h: Host, client: u64, params: std.json.Value) -> std.json.Value
@@ -1451,7 +1451,16 @@ index 640dbb3..e3bf25d 100644
          }
          match snapshot {
              .Some(.Null) => fail refused("not_found"),
-@@ -179,13 +183,21 @@ priv fn transcript(id: str) -> Vec<std.json.Value> needs { hermes.core.Journal }
+@@ -172,20 +176,28 @@ priv fn attach(h: Host, client: u64, id: str, omit: bool) -> std.json.Value
+ 
+ priv fn transcript(id: str) -> Vec<std.json.Value> needs { hermes.core.Journal } fails { Refusal } {
+     let rows: Vec<std.json.Value> = []
+-    match (try hermes.core.Journal.load(id)) {
+-        .Ok(messages) => for m in messages { rows.push(shown_message(m).to_json()) },
++    match (try hermes.core.Journal.display(id)) {
++        .Ok(messages) => for m in messages { if m.role != .System { rows.push(transcript_row(shown_message(m))) } },
+         .Err(e) => fail refused_field("storage_unavailable", "", e.message),
+     }
      rows
  }
  
@@ -1538,6 +1547,15 @@ index 640dbb3..e3bf25d 100644
          .Some(raw) => {
              let parts = raw.split(":")
              if parts.len() != 3 || parts[0] != tag { fail refused_field("invalid_params", "cursor", "") }
+@@ -306,7 +339,7 @@ priv fn transcript_page(mut o: hermes.core.Obj, wanted: PageWanted, id: str, kno
+     needs { hermes.core.Journal } fails { Refusal }
+ {
+     let (order, limit, held, tag) = (wanted.order.clone(), wanted.limit, wanted.held.clone(), wanted.tag.clone())
+-    let loaded = match (try hermes.core.Journal.load(id)) {
++    let loaded = match (try hermes.core.Journal.display(id)) {
+         .Ok(messages) => messages,
+         .Err(e) => fail refused_field("storage_unavailable", "", e.message),
+     }
 @@ -321,7 +354,12 @@ priv fn transcript_page(mut o: hermes.core.Obj, wanted: PageWanted, id: str, kno
      let reset = false
      let from: Option<u64> = .None
