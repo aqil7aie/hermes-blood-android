@@ -7,7 +7,21 @@
 #    token never printed. Pairing replaces silent drops.
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 mkdir -p "$DIR/home/logs"
-BRIDGE=${TELEGRAM_BRIDGE_URL:-https://hermes-bridge.aqil7aie.workers.dev}
+# An already-configured bridge address wins: migration must never stomp
+# the address telegram-setup (or the user) already put in config.yaml.
+EXISTING_BRIDGE=""
+if [ -f "$DIR/home/config.yaml" ]; then
+  EXISTING_BRIDGE=$(awk '
+    /^platforms:/ {in_p=1; next}
+    /^[^ ]/ {in_p=0}
+    in_p && /^  telegram:/ {in_t=1; next}
+    in_p && /^  [^ ]/ {in_t=0}
+    in_t && /^    extra:/ {in_e=1; next}
+    in_t && /^    [^ ]/ {in_e=0}
+    in_e && /^      base_url:/ {sub(/^      base_url:[ ]*/,""); print; exit}
+  ' "$DIR/home/config.yaml" | tr -d "\"'\r")
+fi
+BRIDGE=${TELEGRAM_BRIDGE_URL:-${EXISTING_BRIDGE:-https://hermes-bridge.aqil7aie.workers.dev}}
 
 # --- Telegram self-migration for an already-linked bot -------------------
 if [ -f "$DIR/home/.env" ]; then
