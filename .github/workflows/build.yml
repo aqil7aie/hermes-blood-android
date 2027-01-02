@@ -367,6 +367,8 @@ jobs:
           echo ---BRIDGE---; cat telegram-bridge.log
           echo ---GATEWAY---; tail -60 /tmp/tgexp/home/logs/gateway.log
           echo ---PROVIDER---; tail -20 tg-provider.log
+          for i in $(seq 1 15); do grep -q 'HERMES-BLOOD-ALL-READY' tg-start.log && break; sleep 2; done
+          cat tg-start.log
           grep -q 'HERMES-BLOOD-ALL-READY' tg-start.log
           grep -q 'TG-CALL getMe' telegram-bridge.log
           grep -q 'TG-CALL getUpdates' telegram-bridge.log
