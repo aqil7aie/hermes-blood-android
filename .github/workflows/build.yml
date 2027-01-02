@@ -5,7 +5,7 @@ on:
       mode:
         description: mock-only diagnosis or full release
         type: choice
-        options: [full, mock]
+        options: [full, mock, android]
         default: full
 permissions:
   contents: write
@@ -50,7 +50,7 @@ jobs:
           export REAL_CC SHIM_OBJ1="$PWD/pty.o" SHIM_OBJ2="$PWD/shims.o" BLOOD_CC="$PWD/.github/scripts/blood-cc.sh"
           cd src
           start=$(date +%s)
-          (while true; do sleep 300; echo "PROGRESS $(date -u +%H:%M:%S) cache=$(du -sh ~/.cache/blood 2>/dev/null | cut -f1)"; free -h | head -2; ps -o pid,etime,%cpu,rss,comm -C blood,clang,ld.lld 2>/dev/null | head -20; done) & MON=$!; timeout 10000 /usr/bin/time -v "$BLOOD" build --release --opt 2 --lto off --target android-arm64 hermes.main -o ../hermes-blood-android-arm64 > ../build-android.log 2>&1 || { tail -100 ../build-android.log; exit 1; }
+          (while true; do sleep 300; echo "PROGRESS $(date -u +%H:%M:%S) cache=$(du -sh ~/.cache/blood 2>/dev/null | cut -f1)"; free -h | head -2; ps -o pid,etime,%cpu,rss,comm -C blood,clang,ld.lld 2>/dev/null | head -20; done) & MON=$!; timeout 10000 /usr/bin/time -v "$BLOOD" build --release --opt s --lto thin --target android-arm64 hermes.main -o ../hermes-blood-android-arm64 > ../build-android.log 2>&1 || { tail -100 ../build-android.log; exit 1; }
           kill $MON 2>/dev/null || true
           end=$(date +%s)
           echo "build_seconds=$((end-start))" | tee ../android-metrics.txt
@@ -61,7 +61,7 @@ jobs:
           STRIP="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
           READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           cp hermes-blood-android-arm64 hermes-unstripped
-          "$STRIP" hermes-blood-android-arm64 || true
+          "$STRIP" --remove-section=.blood_loc --remove-section=.blood_blame hermes-blood-android-arm64 || "$STRIP" hermes-blood-android-arm64 || true
           {
             echo "upstream_ref=$UPSTREAM_REF"
             echo "target=aarch64-unknown-linux-android28"
@@ -88,6 +88,7 @@ jobs:
             build-android.log
           retention-days: 7
   mock:
+    if: inputs.mode != 'android'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
