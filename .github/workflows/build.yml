@@ -52,7 +52,7 @@ jobs:
           export BLOOD_CC="$PWD/my-clang"
           cd src
           start=$(date +%s)
-          (while true; do sleep 300; echo "PROGRESS $(date -u +%H:%M:%S) cache=$(du -sh ~/.cache/blood 2>/dev/null | cut -f1)"; free -h | head -2; ps -o pid,etime,%cpu,rss,comm -C blood,clang,ld.lld 2>/dev/null | head -20; done) & MON=$!; timeout 10000 /usr/bin/time -v "$BLOOD" build --release --opt s --lto thin --target android-arm64 hermes.main -o ../hermes-blood-android-arm64 > ../build-android.log 2>&1 || { tail -100 ../build-android.log; exit 1; }
+          (while true; do sleep 300; echo "PROGRESS $(date -u +%H:%M:%S) cache=$(du -sh ~/.cache/blood 2>/dev/null | cut -f1)"; free -h | head -2; ps -o pid,etime,%cpu,rss,comm -C blood,clang,ld.lld 2>/dev/null | head -20; done) & MON=$!; timeout 10000 /usr/bin/time -v "$BLOOD" build --release --opt s --lto off --target android-arm64 hermes.main -o ../hermes-blood-android-arm64 > ../build-android.log 2>&1 || { tail -100 ../build-android.log; exit 1; }
           kill $MON 2>/dev/null || true
           end=$(date +%s)
           echo "build_seconds=$((end-start))" | tee ../android-metrics.txt
