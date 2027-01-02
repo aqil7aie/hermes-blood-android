@@ -85,12 +85,33 @@ for label, params in (
                  "total=%s reset=%s" % (p.get("total"), p.get("reset")))
     except Exception as e:
         print("rpc-transcript-" + label, "ERROR", e, flush=True)
-try:
-    snap = ws.call("session.resume", {"session_id": sid, "defer_history": True})
-    print("rpc-resume-defer rows=", len(snap.get("messages") or []),
-         "count=%s omitted=%s" % (snap.get("message_count"), snap.get("messages_omitted")))
-except Exception as e:
-    print("rpc-resume-defer ERROR", e, flush=True)
+for label, params in (("defer", {"defer_history": True, "omit_messages": True}),
+                      ("omit", {"omit_messages": True})):
+    try:
+        snap = ws.call("session.resume", dict(params, session_id=sid))
+        info = snap.get("info") or {}
+        print("rpc-resume-" + label, "rows=", len(snap.get("messages") or []),
+              "display=", snap.get("display_messages"),
+              "count=%s omitted=%s hydrating=%s revision=%s generation=%s info_revision=%s" % (
+                  snap.get("message_count"), snap.get("messages_omitted"),
+                  snap.get("hydrating"), snap.get("revision"),
+                  snap.get("execution_generation"), info.get("revision")), flush=True)
+        # An empty display list reads as a final empty chat (last row
+        # index -1); deferred/omitted must be null, hydrating named,
+        # and a revision of 0 reads as "no revision" to the remote.
+        if snap.get("display_messages") == []:
+            FAILURES.append("resume-" + label + "-empty-display")
+        if label == "defer" and snap.get("hydrating") is not True:
+            FAILURES.append("resume-defer-not-hydrating")
+        if not snap.get("revision") or not snap.get("execution_generation"):
+            FAILURES.append("resume-" + label + "-no-revision")
+        if not info.get("revision"):
+            FAILURES.append("resume-" + label + "-info-no-revision")
+        if not snap.get("message_count"):
+            FAILURES.append("resume-" + label + "-zero-count")
+    except Exception as e:
+        FAILURES.append("resume-" + label)
+        print("rpc-resume-" + label, "ERROR", e, flush=True)
 try:
     snap = ws.call("session.resume", {"session_id": sid, "display_projection": True})
     show("rpc-resume", snap.get("messages") or [], "count=%s" % snap.get("message_count"))
@@ -134,8 +155,38 @@ if token:
     except urllib.error.HTTPError as e:
         print("rest-bearer HTTP", e.code, e.read()[:300], flush=True)
 
-# What the store actually holds
+# A hidden, foreign-profile-stamped session still answers its history:
+# refusing answered 404 with no messages and the remote drew empty.
 import os
+home0 = os.environ.get("REPRO_HOME", "")
+if home0:
+    for name in ("state.db", "state.blood.db"):
+        path = os.path.join(home0, name)
+        if not os.path.exists(path) or os.path.getsize(path) == 0:
+            continue
+        db = sqlite3.connect(path, timeout=30)
+        try:
+            db.execute("UPDATE sessions SET hidden=1, profile_name='other' WHERE id=?", (sid,))
+            db.commit()
+        except Exception as e:
+            print("hidden-stamp", name, "ERROR", e, flush=True)
+        db.close()
+    code, page = rest("/api/sessions/%s/messages?order=latest&limit=50" % sid)
+    show("rest-hidden-profile HTTP%d" % code, page.get("messages") or [],
+         "detail=%s" % page.get("detail"))
+    for name in ("state.db", "state.blood.db"):
+        path = os.path.join(home0, name)
+        if not os.path.exists(path) or os.path.getsize(path) == 0:
+            continue
+        db = sqlite3.connect(path, timeout=30)
+        try:
+            db.execute("UPDATE sessions SET hidden=0, profile_name='default' WHERE id=?", (sid,))
+            db.commit()
+        except Exception:
+            pass
+        db.close()
+
+# What the store actually holds
 home = os.environ.get("REPRO_HOME", "")
 for name in ("state.db", "state.blood.db"):
     path = os.path.join(home, name)
@@ -156,4 +207,4 @@ for name in ("state.db", "state.blood.db"):
     db.close()
 print("REPRO-DONE", mode, "failures=", FAILURES, flush=True)
 if not FAILURES:
-    print("EXP12-REPRO-PASS", mode, flush=True)
+    print("EXP13-REPRO-PASS", mode, flush=True)

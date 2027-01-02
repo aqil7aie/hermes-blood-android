@@ -26,7 +26,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/exp8-fixes.patch && git apply ../patches/exp9-inc.patch && git apply ../patches/exp10-inc.patch && git apply ../patches/exp11-inc.patch && git apply ../patches/exp12-inc.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/exp8-fixes.patch && git apply ../patches/exp9-inc.patch && git apply ../patches/exp10-inc.patch && git apply ../patches/exp11-inc.patch && git apply ../patches/exp12-inc.patch && git apply ../patches/exp13-inc.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -98,7 +98,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/exp8-fixes.patch && git apply ../patches/exp9-inc.patch && git apply ../patches/exp10-inc.patch && git apply ../patches/exp11-inc.patch && git apply ../patches/exp12-inc.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/exp8-fixes.patch && git apply ../patches/exp9-inc.patch && git apply ../patches/exp10-inc.patch && git apply ../patches/exp11-inc.patch && git apply ../patches/exp12-inc.patch && git apply ../patches/exp13-inc.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -291,9 +291,18 @@ jobs:
           ls -l /tmp/reprohome/state*.db* || true
           start_dash
           REPRO_HOME=/tmp/reprohome python3 .github/scripts/repro.py cookies.txt reopen 2>&1 | tee repro-bothmarkers2.log
+          echo "=== LONE BLOOD MARKER, EMPTY BLOOD FILE ==="
+          kill -9 "$(cat dashboard.pid)" 2>/dev/null || true
+          sleep 2
+          : > /tmp/reprohome/state.blood.db
+          rm -rf /tmp/reprohome/.state-db-chosen
+          mkdir -p /tmp/reprohome/.state-blood-db-chosen
+          ls -la /tmp/reprohome/state*.db* /tmp/reprohome/.state-*-chosen || true
+          start_dash
+          REPRO_HOME=/tmp/reprohome python3 .github/scripts/repro.py cookies.txt reopen 2>&1 | tee repro-lonemarker.log
           kill "$(cat dashboard.pid)" 2>/dev/null || true
           kill "$(cat mock.pid)" 2>/dev/null || true
-          grep -q "EXP12-REPRO-PASS turn" repro-turn.log && grep -q "EXP12-REPRO-PASS reopen" repro-reopen.log && grep -q "EXP12-REPRO-PASS reopen" repro-bothmarkers2.log && echo EXP12-REPRO-PASS | tee -a mock-metrics.txt
+          grep -q "EXP13-REPRO-PASS turn" repro-turn.log && grep -q "EXP13-REPRO-PASS reopen" repro-reopen.log && grep -q "EXP13-REPRO-PASS reopen" repro-bothmarkers2.log && grep -q "EXP13-REPRO-PASS reopen" repro-lonemarker.log && echo EXP13-REPRO-PASS | tee -a mock-metrics.txt
           echo ---MOCK-TOOLS---; cat mock-tools.log
           echo ---DASHBOARD---; tail -40 repro-dashboard.log
       - uses: actions/cache/save@v4
@@ -343,7 +352,7 @@ jobs:
           grep -q HISTORY-REFRESH-PASS mock/mock-metrics.txt
           grep -q HISTORY-RESTART-PASS mock/mock-metrics.txt
           grep -q HISTORY-KILL9-PASS mock/mock-metrics.txt
-          grep -q EXP12-REPRO-PASS mock/mock-metrics.txt
+          grep -q EXP13-REPRO-PASS mock/mock-metrics.txt
           mkdir -p pkg/hermes-blood-exp/home
           cp android/hermes-blood-android-arm64 pkg/hermes-blood-exp/hermes
           chmod +x pkg/hermes-blood-exp/hermes
@@ -371,4 +380,4 @@ jobs:
           tar -czf hermes-blood-android-arm64.tar.gz -C pkg hermes-blood-exp
           ls -lh hermes-blood-android-arm64.tar.gz
           sha256sum hermes-blood-android-arm64.tar.gz android/hermes-blood-android-arm64 | tee SHA256SUMS.txt
-          gh release create v0.2.0-exp12 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp12 history refresh display rows" --notes "Isolated experimental Android arm64 generic build. History refresh root fixes from the failing phone request: session snapshots now always carry display_messages (clients rendering a transcript prefer them over stored rows; absent, the remote drew an empty chat and read index -1), transcript refresh is never refused for an empty cursor or page size (clamped like REST), and a home with both state files and both choice markers seals on the most recently written file instead of recounting into the frozen loser. Mock-checked with a realistic Arabic tool-call turn: every refresh path (RPC history/transcript/resume display rows, REST variants, bearer) before and after restart, kill-9 and both-files/both-markers. Phone proof remains on the phone." || gh release upload v0.2.0-exp12 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create v0.2.0-exp13 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp13 history refresh shapes" --notes "Isolated experimental Android arm64 generic build. Every empty-list trap in the history refresh, batched: deferred/omitted resume snapshots carry display_messages null (never an empty list the remote reads at index -1), hydrating named on defer, revision and execution generation never zero and present inside info too; dashboard history answers hidden or foreign-profile-stamped sessions instead of 404 with no messages; a lone state-choice marker beside an empty file no longer hides the full history in the other file; history/transcript/gateway answers carry the same rows under messages, display_messages, rows and data. Mock-checked with a realistic Arabic tool-call turn: every refresh path before and after restart, kill-9, both-files/both-markers, lone-marker/empty-file, and hidden-profile REST. Phone proof remains on the phone." || gh release upload v0.2.0-exp13 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber

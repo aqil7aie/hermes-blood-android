@@ -1,0 +1,260 @@
+--- a/packages/rpc/state.blood
++++ b/packages/rpc/state.blood
+@@ -91,7 +91,7 @@
+     /// The newest event that changes what a transcript snapshot shows.
+     pub durable_seq: u64 = 0
+     pub ring: Ring = Ring {}
+-    pub revision: u64 = 0
++    pub revision: u64 = 1
+     /// Counts turns; controls name the one they mean.
+     pub generation: u64 = 0
+     pub admitted: u64 = 0
+--- a/packages/rpc/sessions.blood
++++ b/packages/rpc/sessions.blood
+@@ -33,7 +33,7 @@
+         for c in s.created { if !request.is_empty() && c.0 == request { return .Some(c.1.clone()) } }
+         .None
+     }
+-    if again is .Some(id) { return attach(h, client, id, false)? }
++    if again is .Some(id) { return attach(h, client, id, false, false)? }
+ 
+     let now = unix_now()
+     let id = new_session_id()?
+@@ -57,7 +57,7 @@
+         s.sessions.push(session.clone())
+         s.look_up_facts(s.sessions.len() - 1)
+     }
+-    attach(h, client, id, false)?
++    attach(h, client, id, false, false)?
+ }
+ 
+ priv fn names_at(params: std.json.Value, key: str) -> Vec<str> {
+@@ -85,7 +85,8 @@
+ priv fn resume(h: Host, client: u64, params: std.json.Value) -> std.json.Value
+     needs { hermes.core.SessionBook, hermes.core.Journal, std.sys.Clock, std.sys.Random } fails { Refusal }
+ {
+-    let omit = (hermes.core.flag_at(params, "omit_messages") ?? false) || (hermes.core.flag_at(params, "defer_history") ?? false)
++    let defer = hermes.core.flag_at(params, "defer_history") ?? false
++    let omit = defer || (hermes.core.flag_at(params, "omit_messages") ?? false)
+     let id = session_id_of(params)
+     let title = hermes.core.text_or(params, "title", "")
+     if hermes.core.text_at(params, "latest") is .Some(source) {
+@@ -97,7 +98,7 @@
+         }
+         let .Some(c) = newest else { fail refused("not_found") }
+         load(h, c)?
+-        return attach(h, client, c.id, omit)?
++        return attach(h, client, c.id, omit, defer)?
+     }
+     let wanted = if id.is_empty() { title } else { id }
+     if wanted.is_empty() { fail refused("invalid_params") }
+@@ -105,10 +106,10 @@
+         for x in s.sessions { if x.card.id == wanted || (!x.card.title.is_empty() && x.card.title == wanted) { return .Some(x.card.id.clone()) } }
+         .None
+     }
+-    if live is .Some(found) { return attach(h, client, found, omit)? }
++    if live is .Some(found) { return attach(h, client, found, omit, defer)? }
+     let card = hermes.core.SessionBook.find(wanted) ?? (hermes.core.SessionBook.adopt(wanted) ?? fail refused("not_found"))
+     load(h, card)?
+-    attach(h, client, card.id, omit)?
++    attach(h, client, card.id, omit, defer)?
+ }
+ 
+ /// Brings a stored conversation into memory, unless another client just did.
+@@ -127,7 +128,7 @@
+ 
+ /// Subscribes the client and answers everything it needs to draw the session. An event that changes
+ /// the transcript while it is being read makes the snapshot stale, so it is read again.
+-priv fn attach(h: Host, client: u64, id: str, omit: bool) -> std.json.Value
++priv fn attach(h: Host, client: u64, id: str, omit: bool, defer: bool) -> std.json.Value
+     needs { hermes.core.Journal, std.sys.Clock, std.sys.Random } fails { Refusal }
+ {
+     let subscription = random_id()?
+@@ -143,7 +144,7 @@
+             if s.sessions[i].durable_seq != fence && tries < 8 { return .None }
+             s.sessions[i].card.messages = held.len()
+             s.watch(i, client, subscription)
+-            .Some(snapshot_of(s, i, rows, omit, subscription, now))
++            .Some(snapshot_of(s, i, rows, omit, defer, subscription, now))
+         }
+         match snapshot {
+             .Some(.Null) => fail refused("not_found"),
+@@ -168,17 +169,21 @@
+     rows
+ }
+ 
+-priv fn snapshot_of(s: State, i: u64, rows: Vec<std.json.Value>, omitted: bool, subscription: str, now: f64) -> std.json.Value {
++priv fn snapshot_of(s: State, i: u64, rows: Vec<std.json.Value>, omitted: bool, defer: bool, subscription: str, now: f64) -> std.json.Value {
+     let x = s.sessions[i].clone()
+     let o = hermes.core.Obj.new()
+     o.text("session_id", x.card.id)
+     o.text("stored_session_id", x.card.id)
+     o.list("messages", numbered(rows.clone(), x.rows))
+     // Clients that render a transcript prefer display_messages over the
+-    // stored rows (display_projection); absent, they draw an empty chat
+-    // and read its last row at index -1. Same rows, always present.
+-    o.list("display_messages", numbered(rows.clone(), x.rows))
+-    if omitted { o.flag("messages_omitted", true) }
++    // stored rows (display_projection). When history is deferred or
++    // omitted the display list must be null, never an empty list: an
++    // empty list reads as a final empty chat (its last row is index -1),
++    // while null plus hydrating tells the client to page the history in.
++    if omitted { o.null("display_messages") } else { o.list("display_messages", numbered(rows.clone(), x.rows)) }
++    o.flag("messages_omitted", omitted)
++    o.flag("hydrating", defer)
++    if x.running is .None { o.null("inflight") }
+     o.uint("message_count", x.card.messages)
+     o.flag("running", x.running is .Some(_))
+     put_started(mut o, x)
+@@ -187,7 +192,7 @@
+     o.uint("last_sequence", x.seq)
+     o.text("subscription_id", subscription)
+     o.uint("revision", x.revision)
+-    o.uint("execution_generation", x.generation)
++    o.uint("execution_generation", std.num.max(x.generation, 1))
+     o.put("pending", s.pending(i))
+     o.flag("queue_held", x.is_held())
+     o.put("prompts", x.open_prompts(now))
+@@ -215,6 +220,12 @@
+     o.float("started_at", x.card.started_at)
+     o.float("last_active_at", x.card.last_active_at)
+     o.flag("yolo", x.card.yolo)
++    o.uint("revision", x.revision)
++    o.uint("execution_generation", std.num.max(x.generation, 1))
++    o.uint("execution_epoch", 1)
++    o.flag("queue_held", x.is_held())
++    o.flag("running", x.running is .Some(_))
++    o.put("pending_submissions", s.pending(i))
+     o.put("usage", usage_json(x.usage, x))
+     o
+ }
+@@ -255,8 +266,12 @@
+     let rows = transcript(id.clone())?
+     if rows.is_empty() && h.card(id).is_none() { fail refused("not_found") }
+     let o = hermes.core.Obj.new()
++    o.text("session_id", id)
+     o.uint("count", rows.len())
+-    o.list("messages", numbered(rows, known_rows(h, id)))
++    let shown = numbered(rows, known_rows(h, id))
++    o.list("messages", shown.clone())
++    o.list("display_messages", shown.clone())
++    o.list("rows", shown)
+     o.null("fork_after_row_id")
+     hermes.core.Obj.done(move o)
+ }
+@@ -332,7 +347,8 @@
+     o.text("session_id", id)
+     o.uint("total", total)
+     o.flag("has_more", next_cursor.is_some())
+-    o.list("rows", page)
++    o.list("rows", page.clone())
++    o.list("messages", page)
+     match next_cursor { .Some(c) => o.text("next_cursor", c), .None => o.null("next_cursor") }
+     o.flag("reset", reset)
+     hermes.core.Obj.done(move o)
+@@ -360,6 +376,7 @@
+     }
+     o.text("text", m.plain())
+     o.text("row_kind", "message")
++    for (k, v) in m.carry { if k == "row_id" { o.put("id", v.clone()) } }
+     // Echo the pictures a row carries, by server path where one is known, so
+     // a front can bind its optimistic upload to this row instead of retrying.
+     let files: Vec<std.json.Value> = []
+@@ -545,8 +562,8 @@
+         for d in s.sessions[i].changes { if d.0 == request { return .Ok(d.1.clone()) } }
+         // A client that names no revision (the model picker after a turn, whose
+         // revision moved under it) still gets its change; a named stale one conflicts.
+-        if expected is .Some(wanted) && wanted != s.sessions[i].revision { return .Err(stale(s, i, "revision_conflict")) }
+-        if generation is .Some(g) && g != s.sessions[i].generation { return .Err(stale(s, i, "stale_generation")) }
++        if expected is .Some(wanted) && wanted != 0 && wanted != s.sessions[i].revision { return .Err(stale(s, i, "revision_conflict")) }
++        if generation is .Some(g) && g != 0 && g != s.sessions[i].generation { return .Err(stale(s, i, "stale_generation")) }
+         let o = hermes.core.Obj.new()
+         o.text("session_id", id)
+         o.text("operation", operation)
+--- a/packages/rpc/contract.blood
++++ b/packages/rpc/contract.blood
+@@ -658,8 +658,8 @@
+         "CanonicalSessionParams" => .Some(r#"{profile?:str|null,session_id:str}"#),
+         "CanonicalSessionRef" => .Some(r#"{profile_id:str,session_id:str}"#),
+         "CanonicalShellExecParams" => .Some(r#"{session_id:str,command:str,profile?:str|null}"#),
+-        "CanonicalSnapshot" => .Some(r#"{session_id:str,stored_session_id:str,messages:TranscriptMessage[],messages_omitted?:bool|null,display_messages?:TranscriptMessage[]|null,message_count:int,running:bool,turn_started_at?:num|null,authority_epoch:int,replay_epoch:str,last_sequence:int,subscription_id:str,revision:int,execution_generation:int,pending:CanonicalPendingAdmission[],queue_held?:bool|null,prompts:CanonicalPendingPrompt[],info:CanonicalSnapshotInfo,pending_connection?:ConnectionRequestPayload|null,todo_state?:TodoState|null,open_requests?:OpenRequestEntry[]|null}"#),
+-        "CanonicalSnapshotInfo" => .Some(r#"{provider?:str|null,tools?:map<str[]>|null,skills?:map<str[]>|null,mcp_servers?:McpServerStatus[]|null,version?:str|null,release_date?:str|null,update_behind?:any|null,update_command?:str|null,branch?:str|null,project?:ProjectRef|null,system_prompt?:str|null,context_length?:int|null,enabled_toolsets?:str[]|null,tool_availability?:object|null,tool_availability_warnings?:str[]|null,unknown_toolsets?:str[]|null,usage?:Usage|null,desktop_protocol:"hermes-gateway-v1",source?:str|null,model?:str|null,lazy?:bool|null,profile_id?:str|null,profile_name?:str|null,cwd?:str|null,terminal_backend?:str|null,edit_approval_policy?:"ask"|"workspace_session"|"session"|null,launch_request?:object|null,client?:CanonicalClientLabel|null,reasoning_effort?:str|null,reasoning_effort_wire?:str|null,service_tier?:str|null,fast?:bool|null,title?:str|null,archived?:bool|null,started_at?:num|null,last_active_at?:num|null,turn_started_at?:num|null,yolo?:bool|null,approval_mode?:str|null,api_mode?:str|null,tool_count?:int|null,credential_hint?:str|null,config_warning?:str|null}"#),
++        "CanonicalSnapshot" => .Some(r#"{session_id:str,stored_session_id:str,messages:TranscriptMessage[],messages_omitted?:bool|null,display_messages?:TranscriptMessage[]|null,message_count:int,running:bool,turn_started_at?:num|null,authority_epoch:int,replay_epoch:str,last_sequence:int,subscription_id:str,revision:int,execution_generation:int,pending:CanonicalPendingAdmission[],queue_held?:bool|null,prompts:CanonicalPendingPrompt[],hydrating?:bool|null,inflight?:InflightTurn|null,info:CanonicalSnapshotInfo,pending_connection?:ConnectionRequestPayload|null,todo_state?:TodoState|null,open_requests?:OpenRequestEntry[]|null}"#),
++        "CanonicalSnapshotInfo" => .Some(r#"{provider?:str|null,tools?:map<str[]>|null,skills?:map<str[]>|null,mcp_servers?:McpServerStatus[]|null,version?:str|null,release_date?:str|null,update_behind?:any|null,update_command?:str|null,branch?:str|null,project?:ProjectRef|null,system_prompt?:str|null,context_length?:int|null,enabled_toolsets?:str[]|null,tool_availability?:object|null,tool_availability_warnings?:str[]|null,unknown_toolsets?:str[]|null,usage?:Usage|null,desktop_protocol:"hermes-gateway-v1",source?:str|null,model?:str|null,lazy?:bool|null,profile_id?:str|null,profile_name?:str|null,cwd?:str|null,terminal_backend?:str|null,edit_approval_policy?:"ask"|"workspace_session"|"session"|null,launch_request?:object|null,client?:CanonicalClientLabel|null,reasoning_effort?:str|null,reasoning_effort_wire?:str|null,service_tier?:str|null,fast?:bool|null,title?:str|null,archived?:bool|null,started_at?:num|null,last_active_at?:num|null,turn_started_at?:num|null,yolo?:bool|null,approval_mode?:str|null,api_mode?:str|null,tool_count?:int|null,credential_hint?:str|null,config_warning?:str|null,revision?:int|null,execution_generation?:int|null,execution_epoch?:int|null,queue_held?:bool|null,running?:bool|null,pending_submissions?:CanonicalPendingAdmission[]|null}"#),
+         "CanonicalSteerQueuedParams" => .Some(r#"{profile?:str|null,session_id:str,admission_id:str}"#),
+         "CanonicalSubmitParams" => .Some(r#"{profile?:str|null,session_id:str,text:str,submission_id?:str|null,input_id?:str|null,queued?:bool,interrupt_admission_id?:str|null,attachments?:CanonicalAttachment[]|null,finite?:bool,unattended?:bool,hermes_launched?:bool,surface?:str|null,voice_context?:str|null,interrupted?:bool,voice_turn?:bool,voice_aside?:VoiceAside|null,hud_origin?:bool,display_kind?:"hidden"|null,title_preview?:str|null,reply_to?:object|null,turn_author?:CanonicalTurnAuthor|null,api_text?:str|null,goal_resume?:str|null,model_override?:CanonicalModelOverride|null,clarify_batch?:bool,observe_computer?:bool,automatic?:bool}"#),
+         "CanonicalSubmitResult" => .Some(r#"AdmissionStatus|CanonicalVoiceStopped"#),
+--- a/packages/dashboard/sessions.blood
++++ b/packages/dashboard/sessions.blood
+@@ -150,7 +150,11 @@
+     if key == "GET /api/sessions/search" { return search(r,mut db)? }
+     let parts = r.path.split("/")
+     let id = hermes.store.resolve_id(mut db,parts[3])? ?? parts[3].clone()
+-    let row = db.query_params("SELECT * FROM sessions WHERE id=? AND hidden=0 AND (profile_name IS NULL OR profile_name=?)",[bsqlite.OwnedVal.text(id),bsqlite.OwnedVal.text(r.profile())])?
++    // A stored conversation answers its history even when hidden or
++    // stamped with another profile name: refusing here answered 404
++    // with no messages field, and the remote drew an empty chat and
++    // read its last row at index -1 while Hermes saw every message.
++    let row = db.query_params("SELECT * FROM sessions WHERE id=?",[bsqlite.OwnedVal.text(id)])?
+     if row.is_empty() && key.ends_with("/mutation-snapshot") {
+         o.text("session_id",parts[3])
+         o.flag("exists",false)
+@@ -294,7 +298,14 @@
+         let row = hermes.core.Obj.new()
+         hermes.core.each_field(item) { k, v => row.put(k, v.clone()) }
+         if hermes.core.text_at(item,"text") is .None {
+-            row.text("text",hermes.core.text_or(item,"content",""))
++            let words = ""
++            for part in hermes.core.items_at(item,"content") {
++                if hermes.core.text_or(part,"type","") == "text" {
++                    if words.len() > 0 { words.push("\n") }
++                    words.push(hermes.core.text_or(part,"text",""))
++                }
++            }
++            row.text("text",if words.is_empty() { hermes.core.text_or(item,"content","") } else { words })
+         }
+         if hermes.core.uint_at(item,"id") is .Some(row_id) { row.uint("row_id",row_id) }
+         shown.push(row.done())
+--- a/packages/store/path.blood
++++ b/packages/store/path.blood
+@@ -116,8 +116,26 @@
+     if !has_state { return blood }
+     let state_marker = std.sys.Fs.exists(std.path.join(home, ".state-db-chosen")) ?? false
+     let blood_marker = std.sys.Fs.exists(std.path.join(home, ".state-blood-db-chosen")) ?? false
+-    if blood_marker && !state_marker { return blood }
+-    if state_marker && !blood_marker { return state }
++    // A lone marker seals the choice only while its file actually holds
++    // the history. A marker beside an empty file (a flip that never
++    // wrote) must not hide a full history in the other file forever:
++    // the fuller file wins and the stale marker is cleared.
++    if blood_marker && !state_marker {
++        if message_count(blood) == 0 && message_count(state) > 0 {
++            let _ = try std.sys.Fs.remove_tree(std.path.join(home, ".state-blood-db-chosen"))
++            let _ = try std.sys.Fs.create_dir(std.path.join(home, ".state-db-chosen"))
++            return state
++        }
++        return blood
++    }
++    if state_marker && !blood_marker {
++        if message_count(state) == 0 && message_count(blood) > 0 {
++            let _ = try std.sys.Fs.remove_tree(std.path.join(home, ".state-db-chosen"))
++            let _ = try std.sys.Fs.create_dir(std.path.join(home, ".state-blood-db-chosen"))
++            return blood
++        }
++        return state
++    }
+     let state_count = message_count(state)
+     let blood_count = message_count(blood)
+     // Both markers: two starts once chose differently and neither decision
+--- a/packages/server/sessions.blood
++++ b/packages/server/sessions.blood
+@@ -79,7 +79,8 @@
+             let o = hermes.core.Obj.new()
+             o.text("object", "list")
+             o.text("session_id", latest)
+-            o.list("data", data)
++            o.list("data", data.clone())
++            o.list("messages", data)
+             o.put("pagination", page)
+             json_reply(200, hermes.core.Obj.done(move o))
+         },
