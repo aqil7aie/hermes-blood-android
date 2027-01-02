@@ -346,7 +346,7 @@ jobs:
           echo $! > gateway.pid
           ok=0
           for i in $(seq 1 60); do
-            if grep -q 'TG-SENT.*MOCK' telegram-bridge.log; then ok=1; break; fi
+            if grep -q 'TG-SENT MOCK' telegram-bridge.log; then ok=1; break; fi
             sleep 2
           done
           echo ---BRIDGE---; cat telegram-bridge.log
@@ -489,4 +489,3 @@ jobs:
           ls -lh hermes-blood-android-arm64.tar.gz
           sha256sum hermes-blood-android-arm64.tar.gz android/hermes-blood-android-arm64 | tee SHA256SUMS.txt
           gh release create v0.3.0-exp15 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp15 telegram bridge" --notes "exp14 modern gateway/webapp plus Telegram through Aqeel Cloudflare bridge: telegram-setup prompts the bot token hidden, stores it only in the isolated home .env (600), sets platforms.telegram.extra.base_url/base_file_url to the bridge and clears any proxy; start runs webapp 9129 and the full gateway (Telegram) together. Mock-proven: bridge-shaped getMe/getUpdates with an Arabic message, provider turn, sendMessage MOCK-OK back through the bridge, gateway+webapp RSS under 200MB. Real bot proof remains on the phone; main home untouched." || gh release upload v0.3.0-exp15 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
-
