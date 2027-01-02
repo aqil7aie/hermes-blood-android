@@ -120,6 +120,19 @@ try:
 except Exception as e:
     print("rpc-resume ERROR", e, flush=True)
 
+# The official remote opens a stored conversation with the old wire name.
+try:
+    snap = ws.call("session.activate", {"session_id": sid, "cols": 80, "display_projection": True})
+    rows = snap.get("display_messages") or snap.get("messages") or []
+    show("rpc-activate", rows, "count=%s" % snap.get("message_count"))
+    if not rows:
+        FAILURES.append("activate-empty")
+    else:
+        print("ACTIVATE-PASS", len(rows), flush=True)
+except Exception as e:
+    FAILURES.append("activate")
+    print("rpc-activate ERROR", e, flush=True)
+
 # REST refresh paths
 for q in ("limit=50", "order=latest&limit=50", "order=oldest&limit=50",
           "order=latest&limit=50&tool_preview_chars=200",
@@ -207,4 +220,4 @@ for name in ("state.db", "state.blood.db"):
     db.close()
 print("REPRO-DONE", mode, "failures=", FAILURES, flush=True)
 if not FAILURES:
-    print("EXP13-REPRO-PASS", mode, flush=True)
+    print("EXP14-REPRO-PASS", mode, flush=True)

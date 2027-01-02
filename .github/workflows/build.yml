@@ -10,7 +10,7 @@ on:
 permissions:
   contents: write
 env:
-  UPSTREAM_REF: 0d5122a6b6095c3494818f3688f0af4e4422e47f
+  UPSTREAM_REF: 0399040cc480f98a60501d21132f99d211507afe
   BLOOD_CPU: generic
   BLOOD_JOBS: "3"
 jobs:
@@ -26,7 +26,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/exp8-fixes.patch && git apply ../patches/exp9-inc.patch && git apply ../patches/exp10-inc.patch && git apply ../patches/exp11-inc.patch && git apply ../patches/exp12-inc.patch && git apply ../patches/exp13-inc.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/exp14.patch && grep -A2 'session.activate' packages/rpc/dispatch.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -98,7 +98,7 @@ jobs:
           ref: ${{ env.UPSTREAM_REF }}
           path: src
       - name: Apply remote screens fix
-        run: cd src && git apply ../patches/exp8-fixes.patch && git apply ../patches/exp9-inc.patch && git apply ../patches/exp10-inc.patch && git apply ../patches/exp11-inc.patch && git apply ../patches/exp12-inc.patch && git apply ../patches/exp13-inc.patch && grep -A2 'picker_usage only' packages/rpc/models.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
+        run: cd src && git apply ../patches/exp14.patch && grep -A2 'session.activate' packages/rpc/dispatch.blood && grep -A3 'Dolphin/dphn' packages/llm/chat_quirks.blood
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/blood
@@ -146,7 +146,7 @@ jobs:
             echo "x86_dev_bytes=$(stat -c%s hermes-x86)"
             grep -E 'Maximum resident set size|Elapsed \(wall clock\)' mock-time.txt || true
           } >> mock-metrics.txt
-          HERMES_HOME=/tmp/tryhome HERMES_ALLOW_PRIVATE_URLS=true CONNECTOR_GATEWAY_URL=http://127.0.0.1:8799 HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=testpass timeout 600 ./hermes-x86 dashboard --host 0.0.0.0 --no-open --port 9129 > dashboard.log 2>&1 &
+          HERMES_HOME=/tmp/tryhome HERMES_ALLOW_PRIVATE_URLS=true CONNECTOR_GATEWAY_URL=http://127.0.0.1:8799 HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=testpass timeout 600 ./hermes-x86 webapp --host 0.0.0.0 --no-open --port 9129 > dashboard.log 2>&1 &
           echo $! > dashboard.pid
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:9129/login -o /dev/null && break; sleep 2; done
           curl -s -c cookies.txt -H "Content-Type: application/json" -d '{"provider":"basic","username":"admin","password":"testpass"}' http://127.0.0.1:9129/auth/password-login -o login.json; cat login.json; echo
@@ -212,7 +212,7 @@ jobs:
           for i in $(seq 1 15); do kill -0 "$(cat dashboard.pid)" 2>/dev/null || break; sleep 1; done
           if kill -0 "$(cat dashboard.pid)" 2>/dev/null; then echo RESTART-ZOMBIE-FAIL; exit 1; fi
           start_dash() {
-            HERMES_HOME=/tmp/tryhome HERMES_ALLOW_PRIVATE_URLS=true CONNECTOR_GATEWAY_URL=http://127.0.0.1:8799 HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=testpass timeout 600 ./hermes-x86 dashboard --host 0.0.0.0 --no-open --port 9129 > dashboard2.log 2>&1 &
+            HERMES_HOME=/tmp/tryhome HERMES_ALLOW_PRIVATE_URLS=true CONNECTOR_GATEWAY_URL=http://127.0.0.1:8799 HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=testpass timeout 600 ./hermes-x86 webapp --host 0.0.0.0 --no-open --port 9129 > dashboard2.log 2>&1 &
             echo $! > dashboard.pid
             for i in $(seq 1 60); do curl -sf http://127.0.0.1:9129/login -o /dev/null && break; sleep 2; done
             curl -s -c cookies.txt -H "Content-Type: application/json" -d '{"provider":"basic","username":"admin","password":"testpass"}' http://127.0.0.1:9129/auth/password-login -o login.json
@@ -265,7 +265,7 @@ jobs:
           echo $! > mock.pid
           sleep 1
           start_dash() {
-            HERMES_HOME=/tmp/reprohome HERMES_ALLOW_PRIVATE_URLS=true HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=testpass timeout 600 ./hermes-x86 dashboard --host 0.0.0.0 --no-open --port 9129 > repro-dashboard.log 2>&1 &
+            HERMES_HOME=/tmp/reprohome HERMES_ALLOW_PRIVATE_URLS=true HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=testpass timeout 600 ./hermes-x86 webapp --host 0.0.0.0 --no-open --port 9129 > repro-dashboard.log 2>&1 &
             echo $! > dashboard.pid
             for i in $(seq 1 60); do curl -sf http://127.0.0.1:9129/login -o /dev/null && break; sleep 2; done
             curl -s -c cookies.txt -H "Content-Type: application/json" -d '{"provider":"basic","username":"admin","password":"testpass"}' http://127.0.0.1:9129/auth/password-login -o login.json
@@ -302,7 +302,8 @@ jobs:
           REPRO_HOME=/tmp/reprohome python3 .github/scripts/repro.py cookies.txt reopen 2>&1 | tee repro-lonemarker.log
           kill "$(cat dashboard.pid)" 2>/dev/null || true
           kill "$(cat mock.pid)" 2>/dev/null || true
-          grep -q "EXP13-REPRO-PASS turn" repro-turn.log && grep -q "EXP13-REPRO-PASS reopen" repro-reopen.log && grep -q "EXP13-REPRO-PASS reopen" repro-bothmarkers2.log && grep -q "EXP13-REPRO-PASS reopen" repro-lonemarker.log && echo EXP13-REPRO-PASS | tee -a mock-metrics.txt
+          grep -q "EXP14-REPRO-PASS turn" repro-turn.log && grep -q "EXP14-REPRO-PASS reopen" repro-reopen.log && grep -q "EXP14-REPRO-PASS reopen" repro-bothmarkers2.log && grep -q "EXP14-REPRO-PASS reopen" repro-lonemarker.log && echo EXP14-REPRO-PASS | tee -a mock-metrics.txt
+          grep -q ACTIVATE-PASS repro-reopen.log && echo ACTIVATE-PASS | tee -a mock-metrics.txt
           echo ---MOCK-TOOLS---; cat mock-tools.log
           echo ---DASHBOARD---; tail -40 repro-dashboard.log
       - uses: actions/cache/save@v4
@@ -352,7 +353,8 @@ jobs:
           grep -q HISTORY-REFRESH-PASS mock/mock-metrics.txt
           grep -q HISTORY-RESTART-PASS mock/mock-metrics.txt
           grep -q HISTORY-KILL9-PASS mock/mock-metrics.txt
-          grep -q EXP13-REPRO-PASS mock/mock-metrics.txt
+          grep -q EXP14-REPRO-PASS mock/mock-metrics.txt
+          grep -q ACTIVATE-PASS mock/mock-metrics.txt
           mkdir -p pkg/hermes-blood-exp/home
           cp android/hermes-blood-android-arm64 pkg/hermes-blood-exp/hermes
           chmod +x pkg/hermes-blood-exp/hermes
@@ -380,4 +382,4 @@ jobs:
           tar -czf hermes-blood-android-arm64.tar.gz -C pkg hermes-blood-exp
           ls -lh hermes-blood-android-arm64.tar.gz
           sha256sum hermes-blood-android-arm64.tar.gz android/hermes-blood-android-arm64 | tee SHA256SUMS.txt
-          gh release create v0.2.0-exp13 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp13 history refresh shapes" --notes "Isolated experimental Android arm64 generic build. Every empty-list trap in the history refresh, batched: deferred/omitted resume snapshots carry display_messages null (never an empty list the remote reads at index -1), hydrating named on defer, revision and execution generation never zero and present inside info too; dashboard history answers hidden or foreign-profile-stamped sessions instead of 404 with no messages; a lone state-choice marker beside an empty file no longer hides the full history in the other file; history/transcript/gateway answers carry the same rows under messages, display_messages, rows and data. Mock-checked with a realistic Arabic tool-call turn: every refresh path before and after restart, kill-9, both-files/both-markers, lone-marker/empty-file, and hidden-profile REST. Phone proof remains on the phone." || gh release upload v0.2.0-exp13 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create v0.3.0-exp14 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Hermes Blood Android experimental exp14 modern gateway webapp" --notes "Isolated experimental Android arm64 generic build on upstream v0.3.0-blood with all exp8-exp13 fixes adapted, plus the modern gateway: run webapp instead of dashboard. The server now answers the official remote old wire name session.activate as session.resume, proven in mock repro reopening a stored Arabic tool-call conversation. Phone proof remains on the phone." || gh release upload v0.3.0-exp14 hermes-blood-android-arm64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
