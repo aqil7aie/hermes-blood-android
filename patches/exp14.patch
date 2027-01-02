@@ -1180,7 +1180,7 @@ index 23f737e..41750bc 100644
      o.put("plugin", row_of(s, m.key))
      .Done { result: hermes.core.Obj.done(move o) }
 diff --git a/packages/rpc/prompts.blood b/packages/rpc/prompts.blood
-index a6ab188..765df0e 100644
+index a6ab188..27fa53d 100644
 --- a/packages/rpc/prompts.blood
 +++ b/packages/rpc/prompts.blood
 @@ -7,9 +7,69 @@ priv fn needs_view(s: State, i: u64, client: u64) -> Option<Refusal> {
@@ -1254,7 +1254,15 @@ index a6ab188..765df0e 100644
      let input = hermes.core.text_or(params, "submission_id", hermes.core.text_or(params, "input_id", ""))
      let interrupts = hermes.core.text_at(params, "interrupt_admission_id")
      let queued = hermes.core.flag_at(params, "queued") ?? false
-@@ -39,8 +99,33 @@ priv const MOST_FILES: u64 = 10
+@@ -32,15 +92,40 @@ priv fn submit(h: Host, client: u64, params: std.json.Value) -> std.json.Value
+ }
+ 
+ /// What would make another turn of this one. Dropped without a word, the client would take the answer for what it asked.
+-priv const UNSUPPORTED_TURN: [str; 6] = ["api_text", "model_override", "goal_resume", "observe_computer", "unattended", "hermes_launched"]
++priv const UNSUPPORTED_TURN: [str; 5] = ["api_text", "goal_resume", "observe_computer", "unattended", "hermes_launched"]
+ 
+ /// How many files one message may bring.
+ priv const MOST_FILES: u64 = 10
  
  /// The files a request names: pictures, recordings and films. Any other file is named in the text.
  priv fn named_files(params: std.json.Value) -> Vec<std.json.Value> fails { Refusal } {
