@@ -10,7 +10,7 @@ home = os.environ.get("REPRO_HOME", "/tmp/reprohome")
 sid = "long-history-exp17"
 N = 1200
 now = time.time()
-for name in ("state.db", "state.blood.db"):
+for name in (("state.db", "state.blood.db") if os.environ.get("LONG_SEED","1")=="1" else ()):
     path = os.path.join(home, name)
     if not os.path.exists(path) or os.path.getsize(path) == 0:
         continue
@@ -32,6 +32,8 @@ for name in ("state.db", "state.blood.db"):
     finally:
         db.close()
 
+if os.environ.get("LONG_SEED_ONLY")=="1":
+    print("LONG-SEED-ONLY"); sys.exit(0)
 ws = Ws(cookie_header(cookies))
 snap = ws.call("session.activate",
                {"session_id": sid, "cols": 80, "display_projection": True})

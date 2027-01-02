@@ -304,8 +304,9 @@ jobs:
           kill "$(cat mock.pid)" 2>/dev/null || true
           grep -q "EXP14-REPRO-PASS turn" repro-turn.log && grep -q "EXP14-REPRO-PASS reopen" repro-reopen.log && grep -q "EXP14-REPRO-PASS reopen" repro-bothmarkers2.log && grep -q "EXP14-REPRO-PASS reopen" repro-lonemarker.log && echo EXP14-REPRO-PASS | tee -a mock-metrics.txt
           grep -q ACTIVATE-PASS repro-reopen.log && echo ACTIVATE-PASS | tee -a mock-metrics.txt
+          LONG_SEED_ONLY=1 REPRO_HOME=/tmp/reprohome python3 .github/scripts/long_test.py cookies.txt
           start_dash
-          REPRO_HOME=/tmp/reprohome python3 .github/scripts/long_test.py cookies.txt 2>&1 | tee long-test.log
+          LONG_SEED=0 REPRO_HOME=/tmp/reprohome python3 .github/scripts/long_test.py cookies.txt 2>&1 | tee long-test.log
           grep -q LONG-HISTORY-PASS long-test.log && echo LONG-HISTORY-PASS | tee -a mock-metrics.txt
           kill "$(cat dashboard.pid)" 2>/dev/null || true
           echo ---MOCK-TOOLS---; cat mock-tools.log
@@ -400,14 +401,29 @@ jobs:
           python3 .github/scripts/telegram_mock.py > telegram-bridge2.log 2>&1 &
           echo $! > tg.pid
           sleep 1
-          printf 'TELEGRAM_ALLOWED_USERS=@aqil\n' >> /tmp/tgexp/home/.env
+          # Fresh home (no saved getUpdates offset) carrying the already-
+          # linked config and token, broken exactly as exp15 left it.
+          rm -rf /tmp/tgpkg2 && mkdir -p /tmp/tgpkg2/home
+          cp pkg-scripts/start pkg-scripts/telegram-setup pkg-scripts/telegram-check /tmp/tgpkg2/
+          cp /tmp/tgexp/hermes /tmp/tgpkg2/hermes
+          cp /tmp/tgexp/home/config.yaml /tmp/tgpkg2/home/config.yaml
+          cp /tmp/tgexp/home/.env /tmp/tgpkg2/home/.env
+          cp /tmp/tgexp/home/remote-pass /tmp/tgpkg2/home/remote-pass
+          cat > /tmp/tgpkg2/run <<'EOS'
+          #!/bin/sh
+          DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+          mkdir -p "$DIR/home"
+          HERMES_HOME="$DIR/home" exec "$DIR/hermes" "$@"
+          EOS
+          chmod +x /tmp/tgpkg2/hermes /tmp/tgpkg2/run /tmp/tgpkg2/start
+          printf 'TELEGRAM_ALLOWED_USERS=@aqil\n' >> /tmp/tgpkg2/home/.env
           python3 - <<'PYEOF3'
           import re
-          p='/tmp/tgexp/home/config.yaml'; t=open(p).read()
+          p='/tmp/tgpkg2/home/config.yaml'; t=open(p).read()
           t=re.sub(r'.*unauthorized_dm_behavior.*\n','',t)
           open(p,'w').write(t)
           PYEOF3
-          TELEGRAM_BRIDGE_URL=http://127.0.0.1:8798 HERMES_ALLOW_PRIVATE_URLS=true /tmp/tgexp/start > tg-start2.log 2>&1 &
+          TELEGRAM_BRIDGE_URL=http://127.0.0.1:8798 HERMES_ALLOW_PRIVATE_URLS=true /tmp/tgpkg2/start > tg-start2.log 2>&1 &
           echo $! > start.pid
           ok=0
           for i in $(seq 1 45); do
@@ -416,8 +432,8 @@ jobs:
           done
           cat tg-start2.log; cat telegram-bridge2.log
           grep -q 'TELEGRAM-MIGRATED' tg-start2.log
-          grep -q 'unauthorized_dm_behavior' /tmp/tgexp/home/config.yaml
-          ! grep -q 'TELEGRAM_ALLOWED_USERS=@aqil' /tmp/tgexp/home/.env
+          grep -q 'unauthorized_dm_behavior' /tmp/tgpkg2/home/config.yaml
+          ! grep -q 'TELEGRAM_ALLOWED_USERS=@aqil' /tmp/tgpkg2/home/.env
           test "$ok" = "1"
           echo TELEGRAM-ALREADY-LINKED-PASS | tee -a mock-metrics.txt
           kill "$(cat start.pid)" "$(cat tg.pid)" "$(cat mock.pid)" 2>/dev/null || true
