@@ -1,6 +1,62 @@
 #!/bin/sh
+# exp17: one command starts BOTH fixes together.
+# 1) History: kill any stale dashboard/webapp/gateway holding 9129, then run
+#    the modern webapp gateway (session.activate-capable), never dashboard.
+# 2) Telegram already linked: migrate the saved config in place from the
+#    token already in home/.env -- no re-setup, no re-entering the token,
+#    token never printed. Pairing replaces silent drops.
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 mkdir -p "$DIR/home/logs"
+BRIDGE=${TELEGRAM_BRIDGE_URL:-https://hermes-bridge.aqil7aie.workers.dev}
+
+# --- Telegram self-migration for an already-linked bot -------------------
+if [ -f "$DIR/home/.env" ]; then
+  TOKEN=$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$DIR/home/.env" | tail -1 | tr -d '\r')
+  ALLOWED=$(sed -n 's/^TELEGRAM_ALLOWED_USERS=//p' "$DIR/home/.env" | tail -1 | tr -d '\r')
+  if [ -n "$TOKEN" ]; then
+    case "$ALLOWED" in
+      ''|*[!0-9,]*)
+        if [ -n "$ALLOWED" ]; then
+          # A username (or any non-numeric id) makes the bot drop him in
+          # silence. Remove it; pairing code takes over.
+          umask 077
+          grep -v '^TELEGRAM_ALLOWED_USERS=' "$DIR/home/.env" > "$DIR/home/.env.tmp" || true
+          mv "$DIR/home/.env.tmp" "$DIR/home/.env"
+          chmod 600 "$DIR/home/.env"
+          echo "TELEGRAM-MIGRATED allowed-users was not numeric; pairing mode on"
+        fi
+        ;;
+    esac
+    "$DIR/run" config set platforms.telegram.enabled true >/dev/null 2>&1 || true
+    "$DIR/run" config set platforms.telegram.extra.base_url "$BRIDGE" >/dev/null 2>&1 || true
+    "$DIR/run" config set platforms.telegram.extra.base_file_url "$BRIDGE" >/dev/null 2>&1 || true
+    "$DIR/run" config set platforms.telegram.extra.unauthorized_dm_behavior pair >/dev/null 2>&1 || true
+    "$DIR/run" config unset platforms.telegram.extra.proxy_url >/dev/null 2>&1 || true
+    if command -v curl >/dev/null 2>&1; then
+      RESP=$(curl -sS -m 20 "$BRIDGE/bot$TOKEN/getMe" 2>/dev/null || echo CURL-FAIL)
+      case "$RESP" in
+        *'"ok":true'*|*'"ok": true'*)
+          NAME=$(printf '%s' "$RESP" | sed -n 's/.*"username"[ ]*:[ ]*"\([^"]*\)".*/\1/p')
+          echo "TELEGRAM-BRIDGE-READY bot=@$NAME" ;;
+        *)
+          echo "TELEGRAM-BRIDGE-FAIL bridge/token check failed; gateway log will show why" ;;
+      esac
+    fi
+    TOKEN=
+  else
+    echo "TELEGRAM-NOT-LINKED run telegram-setup once"
+  fi
+else
+  echo "TELEGRAM-NOT-LINKED run telegram-setup once"
+fi
+
+# --- Clear stale holders of the port, then modern gateway + telegram ----
+if [ -z "${HERMES_BLOOD_NO_KILL:-}" ]; then
+  pkill -f '[h]ermes dashboard' 2>/dev/null || true
+  pkill -f '[h]ermes webapp' 2>/dev/null || true
+  pkill -f '[h]ermes gateway' 2>/dev/null || true
+  sleep 2
+fi
 PASS=$(cat "$DIR/home/remote-pass" 2>/dev/null || echo "")
 HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin HERMES_DASHBOARD_BASIC_AUTH_PASSWORD="$PASS" "$DIR/run" webapp --host 0.0.0.0 --port 9129 --no-open >> "$DIR/home/logs/webapp.log" 2>&1 &
 WEB=$!

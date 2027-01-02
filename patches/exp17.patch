@@ -1,0 +1,69 @@
+diff --git a/packages/rpc/sessions.blood b/packages/rpc/sessions.blood
+index e3bf25d..505e7ab 100644
+--- a/packages/rpc/sessions.blood
++++ b/packages/rpc/sessions.blood
+@@ -157,6 +157,16 @@ priv fn attach(h: Host, client: u64, id: str, omit: bool, defer: bool) -> std.js
+         // Even a deferred history reports its true count: a stale zero
+         // told the remote there was nothing to fetch on reopen.
+         let held = transcript(id)?
++        // A long conversation in one snapshot frame (rows twice, content
++        // and text) outgrows what the remote can read: it renders empty
++        // and reads its last row at index -1, while short chats pass.
++        // Defer anything long or heavy; the client pages it in through
++        // session.transcript, and message_count stays true.
++        let held_bytes: u64 = 0
++        for r in held { held_bytes += r.encode().len() }
++        let heavy = held.len() > 200 || held_bytes > 262144
++        let omit = omit || heavy
++        let defer = defer || heavy
+         let rows: Vec<std.json.Value> = if omit { [] } else { held.clone() }
+         let now = unix_now()
+         let snapshot: Option<std.json.Value> = change(h) { mut s =>
+@@ -196,7 +206,7 @@ priv fn snapshot_of(s: State, i: u64, rows: Vec<std.json.Value>, omitted: bool,
+     // while null plus hydrating tells the client to page the history in.
+     if omitted { o.null("display_messages") } else { o.list("display_messages", numbered(rows.clone(), x.rows)) }
+     o.flag("messages_omitted", omitted)
+-    o.flag("hydrating", defer)
++    o.flag("hydrating", defer || omitted)
+     if x.running is .None { o.null("inflight") }
+     o.uint("message_count", x.card.messages)
+     o.flag("running", x.running is .Some(_))
+@@ -286,7 +296,22 @@ priv fn history(h: Host, params: std.json.Value) -> std.json.Value needs { herme
+     let o = hermes.core.Obj.new()
+     o.text("session_id", id)
+     o.uint("count", rows.len())
+-    let shown = numbered(rows, known_rows(h, id))
++    // Same frame cap as the snapshot: a long history answers its latest
++    // page with the true count, never one giant frame the client drops.
++    let rows_bytes: u64 = 0
++    for r in rows { rows_bytes += r.encode().len() }
++    let page: Vec<std.json.Value> = []
++    if rows.len() > 500 || rows_bytes > 262144 {
++        let start = rows.len().saturating_sub(500)
++        for i in start..rows.len() { page.push(rows[i].clone()) }
++        o.flag("truncated", true)
++        o.flag("has_more", start > 0)
++    } else {
++        for r in rows { page.push(r.clone()) }
++        o.flag("truncated", false)
++        o.flag("has_more", false)
++    }
++    let shown = numbered(page, known_rows(h, id))
+     o.list("messages", shown.clone())
+     o.list("display_messages", shown.clone())
+     o.list("rows", shown)
+@@ -394,10 +419,13 @@ priv fn rows_mark(rows: [std.json.Value], n: u64) -> str {
+ priv fn transcript_row(m: hermes.core.Message) -> std.json.Value {
+     let row = m.to_json()
+     let o = hermes.core.Obj.new()
++    // Plain-text rows ride once, as text; content beside it doubled every
++    // page frame. Parts (pictures) keep their content.
++    let plain = match m.content { .Text(_) => true, _ => false }
+     hermes.core.each_field(row) { k, v =>
+         // Provider-only baggage never rides the display wire: it bloats one
+         // frame until the client cannot read its own history back.
+-        if k != "api_content" && k != "codex_message_items" && k != "codex_reasoning_items" && k != "reasoning_details" && k != "reasoning_content" {
++        if !(plain && k == "content") && k != "api_content" && k != "codex_message_items" && k != "codex_reasoning_items" && k != "reasoning_details" && k != "reasoning_content" {
+             o.put(k, v.clone())
+         }
+     }
